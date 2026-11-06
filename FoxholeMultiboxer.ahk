@@ -478,6 +478,7 @@ global Settings := Map(
     "SandboxieAlwaysOnTop", false,
     "SandboxieStartExe", "C:\Program Files\Sandboxie-Plus\Start.exe",
     "SandboxieSteamExe", "C:\Program Files (x86)\Steam\steam.exe",
+    "SandboxieSteamArguments", "-silent -nochatui -nofriendsui -cef-disable-sandbox",
     "SandboxieFoxholeExe", "",
     "LayoutEditorAlwaysOnTop", false,
     "LastLayoutName", "",
@@ -7514,21 +7515,25 @@ OpenSandboxieSettings(*)
     steamBrowse := RegisterTooltip(SandboxieSettingsGui.AddButton("x568 y87 w36 h24", "..."), "Browse for Steam.exe. Normal location: C:\Program Files (x86)\Steam\steam.exe")
     steamBrowse.OnEvent("Click", (*) => SelectSandboxieSettingsPath(steamEdit, "SandboxieSteamExe"))
 
-    SandboxieSettingsGui.AddText("x12 y122 w590 h20", "Foxhole game executable — normally under: C:\Program Files (x86)\Steam\steamapps\common\Foxhole")
-    SandboxieSettingsGui.AddText("x12 y141 w590 h20", "Required file: Foxhole\War\Binaries\Win64\War-Win64-Shipping.exe")
-    foxholeEdit := SandboxieSettingsGui.AddEdit("x12 y163 w550 h24", Settings["SandboxieFoxholeExe"])
+    SandboxieSettingsGui.AddText("x12 y122 w590 h20", "Sandboxed Steam launch arguments")
+    steamArgsEdit := SandboxieSettingsGui.AddEdit("x12 y143 w592 h24", Settings["SandboxieSteamArguments"])
+    RegisterTooltip(steamArgsEdit, "Optional arguments following steam.exe. Login arguments are appended automatically.")
+
+    SandboxieSettingsGui.AddText("x12 y178 w590 h20", "Foxhole game executable — normally under: C:\Program Files (x86)\Steam\steamapps\common\Foxhole")
+    SandboxieSettingsGui.AddText("x12 y197 w590 h20", "Required file: Foxhole\War\Binaries\Win64\War-Win64-Shipping.exe")
+    foxholeEdit := SandboxieSettingsGui.AddEdit("x12 y219 w550 h24", Settings["SandboxieFoxholeExe"])
     RegisterTooltip(foxholeEdit, (*) => PathTooltip(foxholeEdit, "Foxhole executable", "C:\Program Files (x86)\Steam\steamapps\common\Foxhole\War\Binaries\Win64\War-Win64-Shipping.exe"))
-    foxholeBrowse := RegisterTooltip(SandboxieSettingsGui.AddButton("x568 y163 w36 h24", "..."), "Browse for War-Win64-Shipping.exe. Normal location: C:\Program Files (x86)\Steam\steamapps\common\Foxhole\War\Binaries\Win64\War-Win64-Shipping.exe")
+    foxholeBrowse := RegisterTooltip(SandboxieSettingsGui.AddButton("x568 y219 w36 h24", "..."), "Browse for War-Win64-Shipping.exe. Normal location: C:\Program Files (x86)\Steam\steamapps\common\Foxhole\War\Binaries\Win64\War-Win64-Shipping.exe")
     foxholeBrowse.OnEvent("Click", (*) => SelectSandboxieSettingsPath(foxholeEdit, "SandboxieFoxholeExe"))
 
-    saveBtn := SandboxieSettingsGui.AddButton("x448 y202 w74 h26", "Save")
-    cancelBtn := SandboxieSettingsGui.AddButton("x530 y202 w74 h26", "Cancel")
-    saveBtn.OnEvent("Click", (*) => SaveSandboxieSettings(SandboxieSettingsGui, sandmanEdit, steamEdit, foxholeEdit))
+    saveBtn := SandboxieSettingsGui.AddButton("x448 y258 w74 h26", "Save")
+    cancelBtn := SandboxieSettingsGui.AddButton("x530 y258 w74 h26", "Cancel")
+    saveBtn.OnEvent("Click", (*) => SaveSandboxieSettings(SandboxieSettingsGui, sandmanEdit, steamEdit, steamArgsEdit, foxholeEdit))
     cancelBtn.OnEvent("Click", CloseSandboxieSettings)
     RegisterTooltip(saveBtn, "Save all three executable paths to Settings.ini.")
     RegisterTooltip(cancelBtn, "Close without saving changes made in this window.")
     SandboxieSettingsGui.OnEvent("Close", CloseSandboxieSettings)
-    SandboxieSettingsGui.Show("w616 h242")
+    SandboxieSettingsGui.Show("w616 h298")
 }
 
 CloseSandboxieSettings(*)
@@ -7555,11 +7560,12 @@ SelectSandboxieSettingsPath(editCtrl, settingKey)
         editCtrl.Value := path
 }
 
-SaveSandboxieSettings(guiObj, sandmanEdit, steamEdit, foxholeEdit)
+SaveSandboxieSettings(guiObj, sandmanEdit, steamEdit, steamArgsEdit, foxholeEdit)
 {
     global Settings, StatusText, SandboxieSettingsGui
     Settings["SandboxieStartExe"] := Trim(sandmanEdit.Value)
     Settings["SandboxieSteamExe"] := Trim(steamEdit.Value)
+    Settings["SandboxieSteamArguments"] := Trim(steamArgsEdit.Value)
     Settings["SandboxieFoxholeExe"] := Trim(foxholeEdit.Value)
     SaveConfig()
     StatusText.Text := "Status: Sandboxie paths saved."
@@ -7973,7 +7979,7 @@ StartSelectedSandboxieSteamLaunches(accountIndices := "", *)
 
             username := Trim(account.steamUsername)
             password := GetSteamCredentialPassword(accountName)
-            command := QuoteWindowsCommandLineArg(paths.sandman) " /box:" accountName " " QuoteWindowsCommandLineArg(paths.steamExe) " -silent -nochatui -nofriendsui -login " QuoteWindowsCommandLineArg(username) " " QuoteWindowsCommandLineArg(password)
+            command := QuoteWindowsCommandLineArg(paths.sandman) " /box:" accountName " " QuoteWindowsCommandLineArg(paths.steamExe) " " Settings["SandboxieSteamArguments"] " -login " QuoteWindowsCommandLineArg(username) " " QuoteWindowsCommandLineArg(password)
             try
             {
                 Run(command)
@@ -8205,7 +8211,7 @@ StartCombinedSteamFoxholeLaunch(accountIndices := "", *)
             {
                 username := Trim(account.steamUsername)
                 password := GetSteamCredentialPassword(item.name)
-                command := QuoteWindowsCommandLineArg(paths.sandman) " /box:" item.name " " QuoteWindowsCommandLineArg(paths.steamExe) " -silent -nochatui -nofriendsui -login " QuoteWindowsCommandLineArg(username) " " QuoteWindowsCommandLineArg(password)
+                command := QuoteWindowsCommandLineArg(paths.sandman) " /box:" item.name " " QuoteWindowsCommandLineArg(paths.steamExe) " " Settings["SandboxieSteamArguments"] " -login " QuoteWindowsCommandLineArg(username) " " QuoteWindowsCommandLineArg(password)
                 Run(command)
                 password := ""
                 command := ""
@@ -8828,7 +8834,7 @@ LaunchSandboxieSteam(index)
         return
     }
 
-    command := QuoteWindowsCommandLineArg(sandman) " /box:" accountName " " QuoteWindowsCommandLineArg(steamExe) " -silent -nochatui -nofriendsui -login " QuoteWindowsCommandLineArg(username) " " QuoteWindowsCommandLineArg(password)
+    command := QuoteWindowsCommandLineArg(sandman) " /box:" accountName " " QuoteWindowsCommandLineArg(steamExe) " " Settings["SandboxieSteamArguments"] " -login " QuoteWindowsCommandLineArg(username) " " QuoteWindowsCommandLineArg(password)
     try
     {
         Run(command)
@@ -15134,6 +15140,7 @@ LoadConfig()
     if savedStartExe != ""
         Settings["SandboxieStartExe"] := savedStartExe
     Settings["SandboxieSteamExe"] := IniRead(CONFIG_FILE, "SandboxiePaths", "SteamExe", Settings["SandboxieSteamExe"])
+    Settings["SandboxieSteamArguments"] := IniRead(CONFIG_FILE, "SandboxiePaths", "SteamArguments", Settings["SandboxieSteamArguments"])
     Settings["SandboxieFoxholeExe"] := IniRead(CONFIG_FILE, "SandboxiePaths", "FoxholeExe", "")
 
     Layouts := []
@@ -15531,7 +15538,7 @@ SaveConfig()
         . Settings["PreviewsVisible"] "|" Settings["PreviewEditMode"] "|" Settings["PreviewResizeAllEqual"] "|" Settings["PreviewMoveAllTogether"] "|" Settings["PreviewSnapTogether"] "|" Settings["PreviewHorizontalGap"] "|" Settings["PreviewVerticalGap"] "|" Settings["IdentityShowSlot"] "|" Settings["IdentityShowAccount"] "|" Settings["PreviewShowActiveHotkeys"] "|" Settings["PreviewShowWhenFoxholeUnfocused"] "|" Settings["PreviewHoverHotkeys"] "|" Settings["PreviewHoverBringToFront"] "|" Settings["PreviewIdentityPosition"] "|" Settings["PreviewIdentityHorizontal"] "|" Settings["PreviewIdentityTextSize"] "|" Settings["GameIdentityVertical"] "|" Settings["GameIdentityHorizontal"] "|" Settings["GameIdentityTextSize"] "|" Settings["MainGuiX"] "|" Settings["MainGuiY"] "|" Settings["FlashGameIdentity"] "|" Settings["PreviewOpacity"] "|" Settings["HotkeysAlwaysOnTop"] "|"
         . Settings["SandboxieAlwaysOnTop"] "|" Settings["LayoutEditorAlwaysOnTop"] "|"
         . Settings["LastLayoutName"] "|" Settings["LastPreviewLayoutName"] "|" Settings["BannerSelection"] "|" Settings["SandboxieStartExe"] "|"
-        . Settings["SandboxieSteamExe"] "|" Settings["SandboxieFoxholeExe"]
+        . Settings["SandboxieSteamExe"] "|" Settings["SandboxieSteamArguments"] "|" Settings["SandboxieFoxholeExe"]
     if settingsSignature != lastSettings
     {
         IniWrite(Settings["ClickInterval"], CONFIG_FILE, "Settings", "ClickInterval")
@@ -15582,6 +15589,7 @@ SaveConfig()
         IniWrite(Settings["BannerSelection"], CONFIG_FILE, "Settings", "BannerSelection")
         IniWrite(Settings["SandboxieStartExe"], CONFIG_FILE, "SandboxiePaths", "StartExe")
         IniWrite(Settings["SandboxieSteamExe"], CONFIG_FILE, "SandboxiePaths", "SteamExe")
+        IniWrite(Settings["SandboxieSteamArguments"], CONFIG_FILE, "SandboxiePaths", "SteamArguments")
         IniWrite(Settings["SandboxieFoxholeExe"], CONFIG_FILE, "SandboxiePaths", "FoxholeExe")
         lastSettings := settingsSignature
     }
