@@ -1,0 +1,8 @@
+bin/
+obj/
+.packages/
+.dotnet-cli/
+.dotnet/
+publish/
+validation*/
+*.user

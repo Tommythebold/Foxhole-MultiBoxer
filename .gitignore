@@ -1,0 +1,29 @@
+# Local .NET SDK caches and generated build output
+/.dotnet-cli/
+/.dotnet-cli-home/
+/.dotnet/
+**/bin/
+**/obj/
+**/publish/
+**/.packages/
+
+# Local validation artifacts and test host logs
+/validation/
+/validation2/
+**/validation*/
+**/testhost-diagnostics*.log
+
+# Published workspace executables
+/FoxholeMultiboxer.V2*.exe
+
+# Keep the legacy application's independent Git clone independent
+/OLD MultiBoxer/Foxhole-MultiBoxer/
+
+# IDE and Windows local files
+.vs/
+.idea/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+/.dotnet-sdk-task/
