@@ -23,6 +23,7 @@ public partial class MainWindow : FluentWindow
     private readonly ConfigurationStore _store;
     private readonly AccountLauncher _launcher;
     private readonly SteamAvatarService _steamAvatars = new();
+    private readonly GitHubReleaseChecker _releaseChecker = new();
     private readonly WindowsCredentialVault _credentialVault = new();
     private readonly ManagedWindowsAccountService _managedWindowsAccounts = new();
     private readonly WindowDiscovery _discovery = new();
@@ -48,17 +49,24 @@ public partial class MainWindow : FluentWindow
     private readonly DispatcherTimer _scanTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer _windowEventDebounce = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly DispatcherTimer _overlayTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    private readonly DispatcherTimer _releaseCheckTimer = new() { Interval = TimeSpan.FromHours(6) };
     private readonly OverlayManager _overlays = new();
     private readonly SemaphoreSlim _saveGate = new(1, 1);
     private readonly SemaphoreSlim _windowRefreshGate = new(1, 1);
     private int _windowRefreshQueued;
+    private int _foregroundUiUpdatePending;
     private string _page = "Accounts";
     private bool _shutdownCleanupDone;
     private bool _overlayUiReady;
     private bool _overlayWasActive;
     private Task<ProcessMetricsSnapshot>? _metricsTask;
     private bool _closingSteam;
+    private int _steamRecoveryScanInProgress;
     private bool _minimizingAllSteam;
+    private bool _launchingAllSteam;
+    private GitHubReleaseInfo? _availableRelease;
+    private bool _updateNotificationTestMode;
+    private bool _releaseCheckInProgress;
     private bool _launchInProgress;
     private readonly Dictionary<Guid, string> _activeLaunchStatuses = [];
     private readonly Dictionary<string, string> _diagnosticProcesses = new(StringComparer.OrdinalIgnoreCase);
@@ -67,34 +75,39 @@ public partial class MainWindow : FluentWindow
     private bool _syncSequentialConcurrency;
     private CancellationTokenSource? _selectedLaunchCancellation;
     private nint _lastFocusedGameWindow;
-    private nint _previousFocusedGameWindow;
     private GameWindow[] _hotkeyWindows = [];
     private GameAccount[] _hotkeyAccounts = [];
     private CancellationTokenSource? _workflowCancellation;
     private Task? _workflowTask;
-    private CancellationTokenSource? _storagePortfolioCancellation;
 
     public MainWindow(AppConfiguration configuration, ConfigurationStore store)
     {
         InitializeComponent();
+        GlassWindowTheme.ApplyIcon(this);
         _accountDragAutoScrollTimer.Tick += AccountDragAutoScrollTimer_Tick;
         _syncSequentialConcurrency = true;
         ModernSequentialConcurrencyCombo.SelectedIndex = 0;
         SequentialConcurrencyCombo.SelectedIndex = 0;
         _syncSequentialConcurrency = false;
         Loaded += MainWindow_Loaded;
+        _releaseCheckTimer.Tick += ReleaseCheckTimer_Tick;
         StateChanged += (_, _) => UpdateWindowChromeState();
         DashboardNav.IsChecked = true;
         _configuration = configuration;
+        UiBackgrounds.Initialize(_configuration);
+        MainWallpaperImage.Source = UiBackgrounds.LoadImage();
+        UiBackgrounds.Changed += UiBackgrounds_Changed;
         DesktopAccountService.EnsureConfigured(_configuration);
         StartSteamMinimizedToggle.IsChecked = _configuration.StartSteamMinimized;
+        UpdateStartSteamMinimizedToggleVisual();
         _configuration.Overlays ??= new OverlayOptions();
         _configuration.Overlays.ShowStatus = true;
         _configuration.Overlays.HorizontalPosition = "Center";
         _configuration.WindowLayoutFavorites ??= Enumerable.Repeat<Guid?>(null, 4).ToList();
         while (_configuration.WindowLayoutFavorites.Count < 4) _configuration.WindowLayoutFavorites.Add(null);
         _store = store;
-        _launcher = new AccountLauncher(nativeLog: (level, message) => ((App)Application.Current).WriteLogSync(level, message));
+        _launcher = new AccountLauncher(nativeLog: (level, message) => ((App)Application.Current).WriteLogSync(level, message),
+            managedWindowsAccounts: _managedWindowsAccounts);
         _inputs = new BackgroundInputController(configuration);
         _inputs.StateChanged += InputStateChanged;
         _hotkeys.ActionTriggered += action =>
@@ -110,16 +123,21 @@ public partial class MainWindow : FluentWindow
         _windowEvents.WindowsChanged += WindowEvents_WindowsChanged;
         _windowEvents.ForegroundChanged += (_, _) =>
         {
-            if (!_overlayUiReady) return;
-            var options = _configuration.Overlays;
-            var active = options.ShowGameIdentity || options.ShowStatus || options.FlashOnFocus;
-            if (active || _overlayWasActive)
-                _overlays.Update(OrderGameWindows(), options, BuildActivityStatus());
-            _overlayWasActive = active;
-            var previousFocusedGameWindow = _lastFocusedGameWindow;
-            TrackFocusedGameWindow();
-            HighlightPreviews();
-            if (_lastFocusedGameWindow != previousFocusedGameWindow) UpdateFloatingPreviewHotkeys();
+            if (Interlocked.Exchange(ref _foregroundUiUpdatePending, 1) != 0) return;
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                Volatile.Write(ref _foregroundUiUpdatePending, 0);
+                if (!_overlayUiReady || _shutdownCleanupDone) return;
+                var options = _configuration.Overlays;
+                var active = options.ShowGameIdentity || options.ShowStatus || options.FlashOnFocus;
+                if (active || _overlayWasActive)
+                    _overlays.Update(OrderGameWindows(), options, BuildActivityStatus());
+                _overlayWasActive = active;
+                var previousFocusedGameWindow = _lastFocusedGameWindow;
+                TrackFocusedGameWindow();
+                HighlightPreviews();
+                if (_lastFocusedGameWindow != previousFocusedGameWindow) UpdateFloatingPreviewHotkeys();
+            });
         };
         _windowEventDebounce.Tick += (_, _) => { _windowEventDebounce.Stop(); RefreshWindows(); };
         _accounts = new ObservableCollection<GameAccount>(_configuration.Accounts);
@@ -146,6 +164,7 @@ public partial class MainWindow : FluentWindow
         _configuration.WorkflowFavorites ??= Enumerable.Repeat<Guid?>(null, 8).ToList();
         while (_configuration.WorkflowFavorites.Count < 8) _configuration.WorkflowFavorites.Add(null);
         WorkflowPresetCombo.ItemsSource = _configuration.WorkflowPresets;
+        RefreshWorkflowSummary();
         for (var i = 0; i < 8; i++)
         {
             var slot = i;
@@ -188,8 +207,9 @@ public partial class MainWindow : FluentWindow
         UpdateStats();
         UpdateSettings();
         RefreshWindows();
-        _scanTimer.Tick += (_, _) => { RefreshWindows(); if (_page == "Performance") RefreshPerformance(); };
+        _scanTimer.Tick += (_, _) => { RefreshWindows(); if (_page == "Performance") RefreshPerformance(); _ = CheckForUnresponsiveSteamAsync(); };
         _scanTimer.Start();
+        _ = CheckForUnresponsiveSteamAsync();
         UpdateSelectionState();
         Closing += MainWindow_Closing;
     }
@@ -223,6 +243,9 @@ public partial class MainWindow : FluentWindow
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         await SaveAsync();
+        await PromptForNativeSteamRtssFixAsync();
+        _ = CheckForReleaseUpdateAsync();
+        _releaseCheckTimer.Start();
         var recovery = _configuration.KeepOnlineRecovery;
         if (recovery is null) return;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -256,6 +279,59 @@ public partial class MainWindow : FluentWindow
             MaxOnline = recovery.MaxOnline
         };
         await RunWorkflowPresetAsync(resumed);
+    }
+
+    private async Task PromptForNativeSteamRtssFixAsync()
+    {
+        if (!_accounts.Any(account => account.Backend == LaunchBackend.NativeWindowsUser) ||
+            _configuration.NativeRtssFixCompleted || !_managedWindowsAccounts.IsRtssInstalled()) return;
+
+        var answer = MessageBox.Show(this,
+            "RTSS is installed, but the required Steam fix has not been run for this MultiBoxer setup. Without it, RTSS can hook Steam and Steam WebHelper and make native Steam clients hang or stop working. Native Steam launches will be blocked until the fix succeeds.\n\nRun the RTSS fix now?",
+            "RTSS fix required for native Steam", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (answer == MessageBoxResult.Yes)
+        {
+            await RunRtssFixAsync();
+            return;
+        }
+
+        StatusText.Text = "RTSS fix not run. Native Steam launches are blocked until you run the fix from Settings.";
+        await ((App)Application.Current).WriteLogAsync("Warning", "RTSS was detected, but the required native Steam fix was deferred. Native Steam launches are blocked until the fix completes.");
+    }
+
+    private async Task RunRtssFixAsync()
+    {
+        try
+        {
+            var profileStamp = await _managedWindowsAccounts.EnsureRtssSteamExclusionsAsync();
+            if (profileStamp is null)
+            {
+                StatusText.Text = "RTSS was not found. No RTSS settings were changed.";
+                await ((App)Application.Current).WriteLogAsync("Information", "RTSS fix requested, but RTSS was not installed or detected.");
+                return;
+            }
+
+            _configuration.NativeRtssSteamExclusionStamp = profileStamp;
+            _configuration.NativeRtssFixCompleted = true;
+            await SaveAsync();
+            StatusText.Text = "RTSS fix completed. Restart open Steam clients to apply the exclusions.";
+            await ((App)Application.Current).WriteLogAsync("Information", "RTSS fix completed; verified Steam and Steam WebHelper profile exclusions.");
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"RTSS fix failed. Native Steam launches remain blocked: {ex.Message}";
+            await ((App)Application.Current).WriteLogAsync("Error", $"RTSS fix failed: {ex.Message}");
+        }
+    }
+
+    private async void RunRtssFix_Click(object sender, RoutedEventArgs e)
+    {
+        RunRtssFixButton.IsEnabled = false;
+        try
+        {
+            await RunRtssFixAsync();
+        }
+        finally { RunRtssFixButton.IsEnabled = true; }
     }
 
     private async Task SaveKeepOnlineRecoveryAsync(WorkflowPreset definition, IReadOnlyList<GameAccount> accounts)
@@ -395,7 +471,6 @@ public partial class MainWindow : FluentWindow
     }
 
     private void BarsOnly_Click(object sender, RoutedEventArgs e) => SetShellMode(ShellMode.Bars);
-    private void ButtonOnly_Click(object sender, RoutedEventArgs e) => SetShellMode(ShellMode.Button);
     private void OpenLauncher_Click(object sender, RoutedEventArgs e) => SetShellMode(ShellMode.Full);
     private void LauncherPuck_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
@@ -489,6 +564,58 @@ public partial class MainWindow : FluentWindow
         await LaunchAccountAsync(account, launchGame: false);
     }
 
+    private async void LaunchAllSteam_Click(object sender, RoutedEventArgs e)
+    {
+        if (_launchingAllSteam || _launchInProgress || _workflowCancellation is not null || _closingSteam || _minimizingAllSteam || _activeLaunchStatuses.Count > 0) return;
+        var accounts = _accounts.ToArray();
+        if (accounts.Length == 0) return;
+        _launchingAllSteam = true;
+        UpdateSelectionState();
+        var launched = 0;
+        var alreadyRunning = 0;
+        var failures = new List<string>();
+        try
+        {
+            for (var i = 0; i < accounts.Length; i++)
+            {
+                var account = accounts[i];
+                StatusText.Text = $"Launching Steam {i + 1}/{accounts.Length}: {account.Label}…";
+                try
+                {
+                    if (SteamWindowManager.FindSteamProcesses(accounts).Any(target => target.AccountId == account.Id))
+                    {
+                        alreadyRunning++;
+                        continue;
+                    }
+                    using var process = await _launcher.LaunchAsync(_configuration, account, launchGame: false);
+                    for (var attempt = 0; attempt < 40; attempt++)
+                    {
+                        var changed = _configuration.StartSteamMinimized
+                            ? SteamWindowManager.MinimizeAccountSteamWindows(account, accounts)
+                            : SteamWindowManager.RestoreAccountSteamWindows(account, accounts);
+                        if (changed > 0) break;
+                        await Task.Delay(250);
+                    }
+                    launched++;
+                    await ((App)Application.Current).WriteLogAsync("Information", $"Bulk Steam launch request: account={account.Id}; backend={account.Backend}");
+                }
+                catch (Exception ex)
+                {
+                    failures.Add($"{account.Label}: {ex.Message}");
+                    await ((App)Application.Current).WriteLogAsync("Error", $"Bulk Steam launch failed: account={account.Id}; errorType={ex.GetType().Name}");
+                }
+            }
+            StatusText.Text = $"Steam launched for {launched} account(s); {alreadyRunning} already running." +
+                (failures.Count > 0 ? " Failed: " + string.Join("; ", failures) : "");
+            RefreshWindows();
+        }
+        finally
+        {
+            _launchingAllSteam = false;
+            UpdateSelectionState();
+        }
+    }
+
     private async void AccountOpenSaveGames_Click(object sender, RoutedEventArgs e)
     {
         if (AccountFromSender(sender) is not { } account) return;
@@ -511,16 +638,47 @@ public partial class MainWindow : FluentWindow
     private async void StartSteamMinimized_Click(object sender, RoutedEventArgs e)
     {
         _configuration.StartSteamMinimized = StartSteamMinimizedToggle.IsChecked == true;
+        UpdateStartSteamMinimizedToggleVisual();
         await SaveAsync();
         StatusText.Text = _configuration.StartSteamMinimized
             ? "Steam will start in the system tray for all accounts."
             : "Steam will use its normal startup visibility for all accounts.";
     }
 
+    private void UpdateStartSteamMinimizedToggleVisual()
+    {
+        if (StartSteamMinimizedStateText is null || StartSteamMinimizedStateBadge is null) return;
+        var enabled = StartSteamMinimizedToggle.IsChecked == true;
+        StartSteamMinimizedStateText.Text = enabled ? "IN TRAY" : "NORMAL";
+        StartSteamMinimizedStateText.Foreground = enabled
+            ? new SolidColorBrush(Color.FromRgb(190, 255, 224))
+            : new SolidColorBrush(Color.FromRgb(229, 234, 240));
+        StartSteamMinimizedStateBadge.Background = enabled
+            ? new SolidColorBrush(Color.FromArgb(210, 20, 112, 78))
+            : new SolidColorBrush(Color.FromArgb(220, 57, 69, 83));
+        StartSteamMinimizedToggle.ToolTip = enabled
+            ? "ON: Steam launches for all accounts start minimized to the system tray. Click to use normal startup visibility."
+            : "OFF: Steam launches for all accounts use normal startup visibility. Click to start them minimized to the system tray.";
+    }
+
     private async void AccountLaunchFoxhole_Click(object sender, RoutedEventArgs e)
     {
         if (AccountFromSender(sender) is not { } account) return;
         await LaunchAccountAsync(account, launchGame: true);
+    }
+
+    private async void AccountStartSequential_Click(object sender, RoutedEventArgs e)
+    {
+        if (AccountFromSender(sender) is not { Selected: true } account)
+        {
+            StatusText.Text = "Check this account in the In Scope column to use it as the sequential starting account.";
+            ModernStatusText.Text = StatusText.Text;
+            return;
+        }
+
+        ModernSequentialStartAccountCombo.SelectedItem = ModernSequentialStartAccountCombo.Items
+            .OfType<GameAccount>().FirstOrDefault(candidate => candidate.Id == account.Id);
+        await StartSequentialAsync(startAt: account);
     }
 
     private void AccountMinimizeSteam_Click(object sender, RoutedEventArgs e)
@@ -542,7 +700,7 @@ public partial class MainWindow : FluentWindow
 
     private async void MinimizeAllSteam_Click(object sender, RoutedEventArgs e)
     {
-        if (_minimizingAllSteam || _closingSteam || _accounts.Count == 0) return;
+        if (_minimizingAllSteam || _closingSteam || _launchingAllSteam || _accounts.Count == 0) return;
         var accounts = _accounts.ToArray();
         _minimizingAllSteam = true;
         UpdateSelectionState();
@@ -568,29 +726,136 @@ public partial class MainWindow : FluentWindow
         }
     }
 
-    private async void CloseAllSteam_Click(object sender, RoutedEventArgs e)
+    private async void ExitAllSteam_Click(object sender, RoutedEventArgs e)
     {
-        if (_closingSteam || _minimizingAllSteam || _workflowCancellation is not null || _accounts.Count == 0) return;
+        if (_closingSteam || _minimizingAllSteam || _launchingAllSteam || _workflowCancellation is not null || _accounts.Count == 0) return;
         var accounts = _accounts.ToArray();
-        var allIds = accounts.Select(account => account.Id).ToHashSet();
         _closingSteam = true;
         UpdateSelectionState();
-        StatusText.Text = "Requesting normal close for identified Steam windows…";
+        StatusText.Text = "Exiting Steam clients for all accounts…";
         try
         {
-            var result = await Task.Run(() => new SteamShutdownService().CloseSelectedAsync(accounts, allIds));
-            StatusText.Text = $"Steam windows closed for {result.Closed} account(s)." +
-                (result.Issues.Count > 0 ? " " + string.Join(" ", result.Issues) : result.Closed == 0 ? " No matching visible Steam windows were found." : " Steam may remain running in the system tray.");
+            var results = await new SteamShutdownService().ExitAllAsync(accounts, _configuration.SteamPath);
+            var exited = results.Sum(result => result.Exited);
+            var issues = results.SelectMany(result => result.Issues).ToArray();
+            StatusText.Text = $"Exited Steam for {exited} account(s)." +
+                (issues.Length > 0 ? " " + string.Join(" ", issues) : exited == 0 ? " No Steam clients were found." : "");
+            RefreshWindows();
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"Close all Steam failed: {ex.Message}";
-            await ((App)Application.Current).WriteLogAsync("Error", $"Close all Steam failed: {ex.Message}");
+            StatusText.Text = $"Exit all Steam failed: {ex.Message}";
+            await ((App)Application.Current).WriteLogAsync("Error", $"Exit all Steam failed: {ex.Message}");
         }
         finally
         {
             _closingSteam = false;
             UpdateSelectionState();
+        }
+    }
+
+    private async void ExitStuckSteam_Click(object sender, RoutedEventArgs e)
+    {
+        if (_closingSteam || _minimizingAllSteam || _launchingAllSteam || _workflowCancellation is not null || _launchInProgress || _accounts.Count == 0) return;
+        var accounts = _accounts.ToArray();
+        _closingSteam = true;
+        UpdateSelectionState();
+        StatusText.Text = "Checking for Steam's unresponsive webhelper dialog…";
+        try
+        {
+            var confirmed = await Task.Run(() => SteamWindowManager.FindAccountsWithConfirmedSteamWebHelperHangDialog(accounts, _configuration.SteamPath));
+            if (confirmed.Count == 0)
+            {
+                StatusText.Text = "No Steam accounts show the confirmed 'Steamwebhelper is not responding' dialog.";
+                return;
+            }
+
+            var exited = 0;
+            var issues = new List<string>();
+            var shutdown = new SteamShutdownService();
+            foreach (var account in confirmed)
+            {
+                var hasGame = await Task.Run(() => SteamWindowManager.IsAccountFoxholeRunningOrUnverifiable(account, out var reason) ? reason : null);
+                if (hasGame is not null)
+                {
+                    issues.Add($"{account.Label}: {hasGame}.");
+                    continue;
+                }
+
+                var result = await Task.Run(() => shutdown.ExitConfirmedUnresponsiveAsync(accounts, account, _configuration.SteamPath));
+                exited += result.Exited;
+                issues.AddRange(result.Issues);
+            }
+
+            StatusText.Text = $"Exited stuck Steam for {exited} of {confirmed.Count} confirmed account(s)." +
+                (issues.Count > 0 ? " " + string.Join(" ", issues) : " Foxhole was checked for each account before exit.");
+            RefreshWindows();
+            await ((App)Application.Current).WriteLogAsync("Information", $"Exited stuck Steam for {exited} of {confirmed.Count} confirmed account(s); skipped={issues.Count}.");
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Exit stuck Steam failed: {ex.Message}";
+            await ((App)Application.Current).WriteLogAsync("Error", $"Exit stuck Steam failed: {ex.Message}");
+        }
+        finally
+        {
+            _closingSteam = false;
+            UpdateSelectionState();
+        }
+    }
+
+    private async Task CheckForUnresponsiveSteamAsync()
+    {
+        if (_shutdownCleanupDone || _closingSteam || _minimizingAllSteam || _launchingAllSteam ||
+            _workflowCancellation is not null || _launchInProgress || _accounts.Count == 0 ||
+            Interlocked.Exchange(ref _steamRecoveryScanInProgress, 1) != 0) return;
+
+        var accounts = _accounts.ToArray();
+        _closingSteam = true;
+        UpdateSelectionState();
+        try
+        {
+            var confirmed = await Task.Run(() => SteamWindowManager.FindAccountsWithConfirmedSteamWebHelperHangDialog(accounts, _configuration.SteamPath));
+            if (confirmed.Count == 0 || _shutdownCleanupDone) return;
+
+            var outcomes = new List<string>();
+            var shutdown = new SteamShutdownService();
+            foreach (var account in confirmed)
+            {
+                var gameReason = await Task.Run(() => SteamWindowManager.IsAccountFoxholeRunningOrUnverifiable(account, out var reason) ? reason : null);
+                if (gameReason is not null)
+                {
+                    outcomes.Add($"{account.Label}: Steam WebHelper reported not responding, but Steam was left open because {gameReason}.");
+                    continue;
+                }
+
+                var result = await Task.Run(() => shutdown.ExitConfirmedUnresponsiveAsync(accounts, account, _configuration.SteamPath));
+                if (result.Exited > 0)
+                    outcomes.Add($"{account.Label}: Steam was automatically closed after its WebHelper showed ‘Steamwebhelper is not responding’.");
+                else
+                    outcomes.AddRange(result.Issues.DefaultIfEmpty($"{account.Label}: the error was detected, but Steam could not be safely closed.").Select(issue => issue.TrimEnd()));
+            }
+
+            if (outcomes.Count == 0) return;
+            var stamp = DateTime.Now.ToString("g");
+            SteamRecoveryAlertToolTip.Text = $"Detected at {stamp}.{Environment.NewLine}{Environment.NewLine}" + string.Join(Environment.NewLine, outcomes);
+            SteamRecoveryAlertText.Text = $"Steam error detected · {confirmed.Count}";
+            SteamRecoveryAlertCard.Visibility = Visibility.Visible;
+            RefreshWindows();
+            await ((App)Application.Current).WriteLogAsync("Warning", "Automatic Steam WebHelper recovery: " + string.Join(" | ", outcomes));
+        }
+        catch (Exception ex)
+        {
+            await ((App)Application.Current).WriteLogAsync("Error", $"Automatic Steam WebHelper recovery failed: {ex.Message}");
+        }
+        finally
+        {
+            if (_closingSteam)
+            {
+                _closingSteam = false;
+                UpdateSelectionState();
+            }
+            Interlocked.Exchange(ref _steamRecoveryScanInProgress, 0);
         }
     }
 
@@ -780,35 +1045,6 @@ _credentialVault.Store(account, password);
         }
     }
 
-    private async void ConfigureRtssExclusions_Click(object sender, RoutedEventArgs e)
-    {
-        var confirm = MessageBox.Show(this,
-            "Foxhole Multiboxer will add RTSS per-app profiles that disable hooking for steam.exe and steamwebhelper.exe. Existing profile files will be backed up before changes. The Foxhole RTSS profile will not be changed. Windows will ask for administrator approval.\n\nAfterward, restart each managed Steam client to apply the exclusions. Continue?",
-            "Configure RTSS for native Steam", MessageBoxButton.YesNo, MessageBoxImage.Information);
-        if (confirm != MessageBoxResult.Yes) return;
-
-        ConfigureRtssExclusionsButton.IsEnabled = false;
-        try
-        {
-            StatusText.Text = "Requesting administrator approval to configure RTSS...";
-            var details = await _managedWindowsAccounts.ConfigureRtssSteamExclusionsAsync();
-            StatusText.Text = "RTSS Steam exclusions are configured. Restart native Steam clients to apply them.";
-            await ((App)Application.Current).WriteLogAsync("Information", "Configured RTSS per-app exclusions for Steam and Steam WebHelper.");
-            MessageBox.Show(this, details, "RTSS exclusions configured", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-        catch (OperationCanceledException)
-        {
-            StatusText.Text = "RTSS configuration was canceled. No RTSS profile files were changed.";
-        }
-        catch (Exception ex)
-        {
-            StatusText.Text = $"RTSS configuration failed: {ex.Message}";
-            await ((App)Application.Current).WriteLogAsync("Error", $"RTSS Steam exclusion setup failed: {ex.Message}");
-            MessageBox.Show(this, ex.Message, "RTSS exclusion setup failed", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
-        finally { ConfigureRtssExclusionsButton.IsEnabled = true; }
-    }
-
     private async void EditAccount_Click(object sender, RoutedEventArgs e)
     {
         if (AccountsGrid.SelectedItem is not GameAccount account) return;
@@ -915,9 +1151,9 @@ _credentialVault.Store(account, password);
         }
     }
 
-    private async Task StartSequentialAsync(bool resumeFromNextAccount = false)
+    private async Task StartSequentialAsync(bool resumeFromNextAccount = false, GameAccount? startAt = null)
     {
-        if (_workflowCancellation is not null || _launchInProgress || _activeLaunchStatuses.Count > 0) { StatusText.Text = "Wait for current launches or workflows to finish first."; return; }
+        if (_workflowCancellation is not null || _launchInProgress || _launchingAllSteam || _activeLaunchStatuses.Count > 0) { StatusText.Text = "Wait for current launches or workflows to finish first."; return; }
         AccountsGrid.CommitEdit(DataGridEditingUnit.Cell, exitEditingMode: true);
         AccountsGrid.CommitEdit(DataGridEditingUnit.Row, exitEditingMode: true);
         UpdateSequentialStartAccountChoices();
@@ -941,7 +1177,7 @@ _credentialVault.Store(account, password);
             }
         }
         else if (accounts.Length == 0) { StatusText.Text = "Check at least one account in the In Scope column first."; return; }
-        var startAccount = ModernSequentialStartAccountCombo.SelectedItem as GameAccount
+        var startAccount = startAt ?? ModernSequentialStartAccountCombo.SelectedItem as GameAccount
             ?? SequentialStartAccountCombo.SelectedItem as GameAccount;
         var startIndex = resumeFromNextAccount || startAccount is null ? 0 : Array.FindIndex(accounts, account => account.Id == startAccount.Id);
         GameAccount[] accountsBeforeStart = startIndex > 0 ? accounts.Take(startIndex).ToArray() : [];
@@ -1116,7 +1352,7 @@ _credentialVault.Store(account, password);
 
     private async void CloseSteam_Click(object sender, RoutedEventArgs e)
     {
-        if (_closingSteam || _minimizingAllSteam || _workflowCancellation is not null) return;
+        if (_closingSteam || _minimizingAllSteam || _launchingAllSteam || _workflowCancellation is not null) return;
         var accounts = _accounts.ToArray();
         var selectedIds = accounts.Where(account => account.Selected).Select(account => account.Id).ToHashSet();
         if (selectedIds.Count == 0) { StatusText.Text = "Check at least one account in the In Scope column."; return; }
@@ -1151,7 +1387,7 @@ _credentialVault.Store(account, password);
 
     private async Task LaunchAccountAsync(GameAccount account, bool launchGame)
     {
-        if (_launchInProgress || _workflowCancellation is not null)
+        if (_launchInProgress || _launchingAllSteam || _workflowCancellation is not null)
         {
             SetLaunchStatus("A workflow is running. Wait for it to finish before starting an account launch.");
             return;
@@ -1607,13 +1843,15 @@ _metricsTask = Task.Run(_metrics.Sample);
         var hasWindow = WindowsGrid?.SelectedItem is GameWindow;
         if (EditButton is not null) EditButton.IsEnabled = hasAccount;
         if (RemoveButton is not null) RemoveButton.IsEnabled = hasAccount && selectedAccount?.Backend != LaunchBackend.DesktopWindowsUser;
-        if (LaunchSteamButton is not null) LaunchSteamButton.IsEnabled = hasAccount && !selectedAccountLaunching && !_launchInProgress && _workflowCancellation is null;
-        if (CloseSteamButton is not null) CloseSteamButton.IsEnabled = !_closingSteam && !_minimizingAllSteam && _accounts?.Count > 0;
-        if (MinimizeAllSteamButton is not null) MinimizeAllSteamButton.IsEnabled = !_minimizingAllSteam && !_closingSteam && _accounts?.Count > 0;
-        if (CloseAllSteamButton is not null) CloseAllSteamButton.IsEnabled = !_closingSteam && !_minimizingAllSteam && _workflowCancellation is null && _accounts?.Count > 0;
+        if (LaunchSteamButton is not null) LaunchSteamButton.IsEnabled = hasAccount && !selectedAccountLaunching && !_launchInProgress && !_launchingAllSteam && _workflowCancellation is null;
+        if (CloseSteamButton is not null) CloseSteamButton.IsEnabled = !_closingSteam && !_minimizingAllSteam && !_launchingAllSteam && _accounts?.Count > 0;
+        if (LaunchAllSteamButton is not null) LaunchAllSteamButton.IsEnabled = !_launchingAllSteam && !_launchInProgress && _workflowCancellation is null && !_closingSteam && !_minimizingAllSteam && _accounts?.Count > 0;
+        if (MinimizeAllSteamButton is not null) MinimizeAllSteamButton.IsEnabled = !_minimizingAllSteam && !_closingSteam && !_launchingAllSteam && _accounts?.Count > 0;
+        if (ExitAllSteamButton is not null) ExitAllSteamButton.IsEnabled = !_closingSteam && !_minimizingAllSteam && !_launchingAllSteam && _workflowCancellation is null && _accounts?.Count > 0;
+        if (ExitStuckSteamButton is not null) ExitStuckSteamButton.IsEnabled = !_closingSteam && !_minimizingAllSteam && !_launchingAllSteam && _workflowCancellation is null && !_launchInProgress && _accounts?.Count > 0;
         if (LaunchGameButton is not null) LaunchGameButton.IsEnabled = hasAccount && !selectedAccountLaunching && !_launchInProgress && _workflowCancellation is null;
-        if (LaunchSelectedGamesButton is not null) LaunchSelectedGamesButton.IsEnabled = _accounts?.Any(account => account.Selected) == true && _activeLaunchStatuses.Count == 0 && !_launchInProgress && _workflowCancellation is null;
-        if (ModernLaunchSelectedGamesButton is not null) ModernLaunchSelectedGamesButton.IsEnabled = _accounts?.Any(account => account.Selected) == true && _activeLaunchStatuses.Count == 0 && !_launchInProgress && _workflowCancellation is null;
+        if (LaunchSelectedGamesButton is not null) LaunchSelectedGamesButton.IsEnabled = _accounts?.Any(account => account.Selected) == true && _activeLaunchStatuses.Count == 0 && !_launchInProgress && !_launchingAllSteam && _workflowCancellation is null;
+        if (ModernLaunchSelectedGamesButton is not null) ModernLaunchSelectedGamesButton.IsEnabled = _accounts?.Any(account => account.Selected) == true && _activeLaunchStatuses.Count == 0 && !_launchInProgress && !_launchingAllSteam && _workflowCancellation is null;
         if (CancelSelectedTaskButton is not null) CancelSelectedTaskButton.IsEnabled = _selectedLaunchCancellation is not null;
         if (FocusWindowButton is not null) FocusWindowButton.IsEnabled = hasWindow;
         if (InputActionsButton is not null) InputActionsButton.IsEnabled = hasWindow;
@@ -1621,6 +1859,7 @@ _metricsTask = Task.Run(_metrics.Sample);
         if (ResumeSequentialButton is not null)
             ResumeSequentialButton.IsEnabled = _configuration.LastFoxholeAccountId is Guid lastId &&
                 _accounts?.Any(account => account.Id == lastId) == true && !_launchInProgress && _workflowCancellation is null;
+        if (StopWorkflowTopButton is not null) StopWorkflowTopButton.IsEnabled = _workflowCancellation is not null;
         UpdateSequentialStartAccountChoices();
     }
 
@@ -1741,6 +1980,137 @@ _metricsTask = Task.Run(_metrics.Sample);
         });
     }
 
+    private async void RefreshSteamAvatars_Click(object sender, RoutedEventArgs e)
+    {
+        var refreshButton = sender as Button;
+        if (refreshButton is not null) refreshButton.IsEnabled = false;
+        try
+        {
+            var accounts = _accounts.ToArray();
+            StatusText.Text = "Refreshing Steam profile pictures…";
+            var refreshed = await Task.WhenAll(accounts.Select(async account =>
+                (Account: account, Avatar: await _steamAvatars.LoadAsync(account, _configuration, forceRefresh: true))));
+            foreach (var result in refreshed)
+            {
+                if (result.Avatar is null) continue;
+                var row = _accountRows.FirstOrDefault(candidate => candidate.Account.Id == result.Account.Id);
+                if (row is not null) row.AvatarSource = result.Avatar;
+            }
+            var available = refreshed.Count(result => result.Avatar is not null);
+            StatusText.Text = $"Refreshed Steam profile pictures. {available} account(s) have a profile picture available.";
+            await ((App)Application.Current).WriteLogAsync("Information", $"Refreshed Steam profile pictures; {available} account avatars are available.");
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Steam profile picture refresh failed: {ex.Message}";
+            await ((App)Application.Current).WriteLogAsync("Error", $"Steam profile picture refresh failed: {ex.Message}");
+        }
+        finally { if (refreshButton is not null) refreshButton.IsEnabled = true; }
+    }
+
+    private async Task<bool> CheckForReleaseUpdateAsync(bool manual = false)
+    {
+        if (_releaseCheckInProgress) return true;
+        _releaseCheckInProgress = true;
+        if (manual)
+        {
+            CheckForUpdatesButton.IsEnabled = false;
+            UpdateCheckStatusText.Text = "Checking GitHub for the latest stable release…";
+        }
+        try
+        {
+            var latest = await _releaseChecker.CheckLatestAsync();
+            if (!IsLoaded) return true;
+
+            if (latest is not null && latest.IsNewerVersion &&
+                !latest.TagName.Equals(_configuration.LastNotifiedReleaseTag, StringComparison.OrdinalIgnoreCase))
+                ShowUpdateAvailable(latest, testMode: false);
+
+            if (manual)
+            {
+                UpdateCheckStatusText.Text = latest is null
+                    ? "GitHub has no published stable release yet."
+                    : latest.IsNewerVersion
+                        ? $"Update available: {latest.TagName}. The green badge is in the top bar."
+                        : $"You’re up to date ({GetCurrentAppVersionText()}). Latest GitHub release: {latest.TagName}.";
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            await ((App)Application.Current).WriteLogAsync("Warning", $"GitHub release check failed: {ex.Message}");
+            if (manual) UpdateCheckStatusText.Text = "Could not reach GitHub. The app will retry automatically.";
+            return false;
+        }
+        finally
+        {
+            _releaseCheckInProgress = false;
+            if (manual) CheckForUpdatesButton.IsEnabled = true;
+        }
+    }
+
+    private async void ReleaseCheckTimer_Tick(object? sender, EventArgs e)
+    {
+        _releaseCheckTimer.Stop();
+        var success = await CheckForReleaseUpdateAsync();
+        _releaseCheckTimer.Interval = success ? TimeSpan.FromHours(6) : TimeSpan.FromMinutes(15);
+        _releaseCheckTimer.Start();
+    }
+
+    private async void CheckForUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        await CheckForReleaseUpdateAsync(manual: true);
+    }
+
+    private static string GetCurrentAppVersionText() =>
+        System.Reflection.Assembly.GetEntryAssembly()?.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion
+            ?.Split('+')[0] ?? System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "current version";
+
+    private void ShowUpdateAvailable(GitHubReleaseInfo? release, bool testMode)
+    {
+        if (!IsLoaded) return;
+        _availableRelease = release;
+        _updateNotificationTestMode = testMode;
+        UpdateAvailableText.Text = testMode ? "TEST · UPDATE AVAILABLE" : $"UPDATE AVAILABLE · {release?.TagName}";
+        UpdateAvailableButton.ToolTip = testMode
+            ? "Test badge. Click to open the Foxhole Multiboxer GitHub releases page."
+            : $"Foxhole Multiboxer {release?.TagName} is available. Click to view the release on GitHub.";
+        UpdateAvailableButton.Visibility = Visibility.Visible;
+    }
+
+    private void TestUpdateNotification_Click(object sender, RoutedEventArgs e)
+    {
+        ShowUpdateAvailable(null, testMode: true);
+        StatusText.Text = "Test update badge shown in the top bar. Click it to open the GitHub releases page.";
+    }
+
+    private async void UpdateAvailable_Click(object sender, RoutedEventArgs e)
+    {
+        var releaseUrl = _updateNotificationTestMode
+            ? GitHubReleaseChecker.ReleasesPage
+            : _availableRelease?.ReleaseUrl;
+        if (releaseUrl is null || releaseUrl.Scheme != Uri.UriSchemeHttps ||
+            !releaseUrl.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(releaseUrl.AbsoluteUri) { UseShellExecute = true });
+            if (!_updateNotificationTestMode && _availableRelease is not null)
+            {
+                _configuration.LastNotifiedReleaseTag = _availableRelease.TagName;
+                await SaveAsync();
+            }
+            UpdateAvailableButton.Visibility = Visibility.Collapsed;
+            _availableRelease = null;
+            _updateNotificationTestMode = false;
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Could not open the GitHub release page: {ex.Message}";
+        }
+    }
+
     private void UpdateEmptyState()
     {
         if (EmptyTableText is null) return;
@@ -1770,6 +2140,29 @@ _metricsTask = Task.Run(_metrics.Sample);
         NativeSteamDisableControllersCheck.IsChecked = _configuration.NativeSteamDisableControllers;
         ModernSequentialClosePassedSteamCheck.IsChecked = _configuration.SequentialClosePassedSteam;
         NativeSteamDisableGpuCheck.IsChecked = _configuration.NativeSteamDisableGpu;
+        UiBackgroundSummaryText.Text = UiBackgrounds.IsCycling
+            ? $"Cycling through {UiBackgrounds.Options.Count} backgrounds every {UiBackgrounds.CycleMinutes} minute(s). Current: {UiBackgrounds.CurrentOption.Name}."
+            : $"{UiBackgrounds.CurrentOption.Name} is used across the app and its dialogs.";
+    }
+
+    private void UiBackgrounds_Changed(object? sender, EventArgs e)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(() => UiBackgrounds_Changed(sender, e));
+            return;
+        }
+        MainWallpaperImage.Source = UiBackgrounds.LoadImage();
+        UpdateSettings();
+        _ = SaveAsync();
+    }
+
+    private async void ChooseBackground_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new BackgroundPickerWindow { Owner = this };
+        picker.ShowDialog();
+        UpdateSettings();
+        await SaveAsync();
     }
 
     private async void NativeSteamDisableGpu_Click(object sender, RoutedEventArgs e)
@@ -1814,120 +2207,6 @@ private void OpenConfigFolder_Click(object sender, RoutedEventArgs e)
             Process.Start(new ProcessStartInfo("explorer.exe", _store.DirectoryPath) { UseShellExecute = true });
         }
         catch (Exception ex) { StatusText.Text = $"Could not open the configuration folder: {ex.Message}"; }
-    }
-
-    private async void AnalyzeStorage_Click(object sender, RoutedEventArgs e)
-    {
-        var picker = new OpenFolderDialog { Title = "Choose a folder to measure (read-only)", Multiselect = false };
-        if (picker.ShowDialog(this) != true) return;
-        StatusText.Text = "Measuring allocated storage; reparse points are skipped...";
-        try
-        {
-            var report = await Task.Run(() => StorageAnalyzer.Analyze(picker.FolderName));
-            var mib = report.AllocatedBytes / 1024d / 1024d;
-            var message = $"Path: {report.RootPath}\nAllocated storage measured: {report.AllocatedBytes:N0} bytes ({mib:N2} MiB)\nFiles measured: {report.FilesMeasured:N0}\nReparse points skipped: {report.ReparsePointsSkipped:N0}\nDuplicate hard links skipped: {report.DuplicateHardLinksSkipped:N0}\nAccess or measurement errors: {report.Errors:N0}\n\nThis read-only scan measures this folder only; it does not attribute storage to accounts or distinguish shared game/Steam files automatically.";
-            StatusText.Text = $"Measured {mib:N2} MiB across {report.FilesMeasured:N0} files; {report.Errors:N0} item errors.";
-            MessageBox.Show(this, message, "Allocated storage report", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-        catch (Exception ex)
-        {
-            StatusText.Text = $"Storage analysis failed: {ex.Message}";
-            await ((App)Application.Current).WriteLogAsync("Error", $"Storage analysis failed: {ex.Message}");
-        }
-    }
-
-    private async void AnalyzeStoragePortfolio_Click(object sender, RoutedEventArgs e)
-    {
-        if (_storagePortfolioCancellation is not null) return;
-        var cancellation = new CancellationTokenSource();
-        _storagePortfolioCancellation = cancellation;
-        AnalyzeStoragePortfolioButton.IsEnabled = false;
-        CancelStoragePortfolioButton.IsEnabled = true;
-        StatusText.Text = "Measuring MultiBoxer data, managed profiles, and shared installs (read-only)...";
-        try
-        {
-            var accounts = _accounts.ToArray();
-            var progress = new Progress<StorageScanProgress>(update =>
-                StatusText.Text = $"Scanning {update.Label}: {update.FilesMeasured:N0} files, {FormatStorageBytes(update.AllocatedBytes)} counted; {update.CurrentPath}");
-            var report = await Task.Run(() => StoragePortfolioAnalyzer.Analyze(_configuration, accounts, _managedWindowsAccounts, progress, cancellation.Token), cancellation.Token);
-            var sharedBytes = report.Where(entry => entry.Category.StartsWith("Shared", StringComparison.OrdinalIgnoreCase)).Sum(entry => entry.AllocatedBytes);
-            var profileBytes = report.Where(entry => entry.Category.Equals("Managed profile", StringComparison.OrdinalIgnoreCase)).Sum(entry => entry.AllocatedBytes);
-            var managerDataBytes = report.Where(entry => entry.Category.Equals("Foxhole Multiboxer manager data", StringComparison.OrdinalIgnoreCase)).Sum(entry => entry.AllocatedBytes);
-            var totalBytes = checked(sharedBytes + profileBytes + managerDataBytes);
-            var text = new System.Text.StringBuilder()
-                .AppendLine("Read-only allocated-storage report")
-                .AppendLine("Unique file IDs are counted once across the scanned roots. Reparse points are skipped. Active profiles are scanned read-only and may change during measurement. No files or accounts are changed.")
-                .AppendLine()
-                .AppendLine($"MultiBoxer data (config, logs, settings backups): {FormatStorageBytes(managerDataBytes)}")
-                .AppendLine($"Shared Steam/Foxhole installs: {FormatStorageBytes(sharedBytes)}")
-                .AppendLine($"Verified managed by Foxhole Multiboxer profiles: {FormatStorageBytes(profileBytes)}")
-                .AppendLine($"Unique total measured: {FormatStorageBytes(totalBytes)}")
-                .AppendLine();
-            foreach (var entry in report)
-            {
-                text.AppendLine($"{entry.Category}: {entry.Label}");
-                if (entry.Path is not null) text.AppendLine($"  Path: {entry.Path}");
-                text.AppendLine($"  Allocated bytes: {entry.AllocatedBytes:N0} ({FormatStorageBytes(entry.AllocatedBytes)})");
-                if (entry.FilesMeasured > 0) text.AppendLine($"  Files: {entry.FilesMeasured:N0}; hard links already counted: {entry.DuplicateHardLinksSkipped:N0}; reparse points skipped: {entry.ReparsePointsSkipped:N0}");
-                if (entry.Errors > 0) text.AppendLine($"  Inaccessible or failed items: {entry.Errors:N0}");
-                if (!string.IsNullOrWhiteSpace(entry.Note)) text.AppendLine($"  Note: {entry.Note}");
-                text.AppendLine();
-            }
-            StatusText.Text = $"Storage report ready: {FormatStorageBytes(totalBytes)} unique allocated bytes measured.";
-            ShowStorageReport(text.ToString());
-        }
-        catch (OperationCanceledException)
-        {
-            StatusText.Text = "Storage scan canceled; no files were changed.";
-        }
-        catch (Exception ex)
-        {
-            StatusText.Text = $"Storage analysis failed: {ex.Message}";
-            await ((App)Application.Current).WriteLogAsync("Error", $"Storage portfolio analysis failed: {ex.Message}");
-        }
-        finally
-        {
-            if (ReferenceEquals(_storagePortfolioCancellation, cancellation)) _storagePortfolioCancellation = null;
-            cancellation.Dispose();
-            AnalyzeStoragePortfolioButton.IsEnabled = true;
-            CancelStoragePortfolioButton.IsEnabled = false;
-        }
-    }
-
-    private void CancelStoragePortfolio_Click(object sender, RoutedEventArgs e) => _storagePortfolioCancellation?.Cancel();
-
-    private void ShowStorageReport(string text)
-    {
-        var dialog = new Window
-        {
-            Title = "Shared and managed storage report",
-            Width = 820,
-            Height = 650,
-            MinWidth = 560,
-            MinHeight = 400,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Owner = this,
-        };
-        GlassWindowTheme.Apply(dialog);
-        var layout = new DockPanel { Margin = new Thickness(18) };
-        var close = new Button { Content = "Close", MinWidth = 90, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-        close.Click += (_, _) => dialog.Close();
-        DockPanel.SetDock(close, Dock.Bottom);
-        layout.Children.Add(close);
-        layout.Children.Add(new TextBox
-        {
-            Text = text,
-            IsReadOnly = true,
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            FontFamily = new System.Windows.Media.FontFamily("Consolas")
-        });
-        dialog.Content = layout;
-        dialog.ShowDialog();
     }
 
     private static string FormatStorageBytes(long bytes)
@@ -2124,15 +2403,12 @@ var foreground = GetForegroundWindow();
     {
         var foreground = GetForegroundWindow();
         if (!_windows.Any(window => window.Handle == foreground) || foreground == _lastFocusedGameWindow) return;
-        if (_lastFocusedGameWindow != 0) _previousFocusedGameWindow = _lastFocusedGameWindow;
         _lastFocusedGameWindow = foreground;
     }
 
     private bool FocusTrackedGameWindow(GameWindow target)
     {
         if (!WindowDiscovery.Focus(target)) return false;
-        if (_lastFocusedGameWindow != 0 && _lastFocusedGameWindow != target.Handle)
-            _previousFocusedGameWindow = _lastFocusedGameWindow;
         _lastFocusedGameWindow = target.Handle;
         return true;
     }
@@ -2148,9 +2424,8 @@ var foreground = GetForegroundWindow();
         if (!_windows.Any(window => window.Handle == foreground) && _windows.Any(window => window.Handle == _lastFocusedGameWindow))
             foreground = _lastFocusedGameWindow;
         var ordered = OrderGameWindows();
-        var previous = direction < 0 ? ordered.FirstOrDefault(window => window.Handle == _previousFocusedGameWindow && window.Handle != foreground) : null;
         var index = WindowDiscovery.FindNextIndex(ordered, foreground, direction);
-        var target = previous ?? ordered[index];
+        var target = ordered[index];
         var label = string.IsNullOrWhiteSpace(target.AccountLabel) ? target.Title : target.AccountLabel;
         if (FocusTrackedGameWindow(target)) StatusText.Text = $"Focused {label}.";
         else StatusText.Text = "Windows declined the focus request.";
@@ -2218,6 +2493,7 @@ var foreground = GetForegroundWindow();
         _configuration.InputOutputKeys = editor.OutputKeys;
         _configuration.AccountSwapHotkeys = editor.AccountSwapHotkeys;
         _configuration.GameHotkeysEnabled = editor.GameHotkeysEnabled;
+        GameHotkeysTopToggle.IsChecked = _configuration.GameHotkeysEnabled;
         _configuration.AutoClickX = editor.ClickX;
         _configuration.AutoClickY = editor.ClickY;
         _configuration.AutoClickIntervalMs = editor.ClickIntervalMs;
@@ -2498,21 +2774,26 @@ var foreground = GetForegroundWindow();
     private async Task RunWorkflowPresetAsync(WorkflowPreset definition)
     {
         if (_workflowCancellation is not null) return;
-        if (_launchInProgress || _activeLaunchStatuses.Count > 0)
+        if (_launchInProgress || _launchingAllSteam || _activeLaunchStatuses.Count > 0)
         {
             WorkflowStatusText.Text = "Wait for current account launches to finish before starting a workflow.";
             return;
         }
-        var selected = _accounts.Where(account => definition.AccountIds.Contains(account.Id)).ToList();
+        var selected = ResolveWorkflowAccounts(definition);
         if (selected.Count == 0) { WorkflowStatusText.Text = "This workflow has no existing accounts in scope. Edit it to choose accounts."; return; }
         if (!definition.CloseFoxhole && !definition.CloseSteam && !definition.LaunchSteam && !definition.LaunchFoxhole && !definition.KeepOnline)
         { WorkflowStatusText.Text = "This workflow has no operations. Edit it to add at least one."; return; }
-        if ((definition.CloseSteam && definition.LaunchSteam) || (definition.CloseFoxhole && definition.LaunchFoxhole) || (definition.KeepOnline && (definition.CloseFoxhole || definition.CloseSteam || definition.LaunchSteam || definition.LaunchFoxhole)))
+        if ((definition.CloseSteam && definition.LaunchSteam) ||
+            (definition.KeepOnline && (definition.CloseFoxhole || definition.CloseSteam || definition.LaunchSteam || definition.LaunchFoxhole || definition.ClosePassedSteam || definition.RepeatSequence)))
         { WorkflowStatusText.Text = "This workflow has an unsafe close/relaunch or keep-online combination. Edit the preset and separate those steps."; return; }
+        if (definition.ClosePassedSteam && !definition.LaunchFoxhole)
+        { WorkflowStatusText.Text = "Close Steam after a client closes requires the Foxhole launch step."; return; }
         var cancellation = new CancellationTokenSource();
         _workflowCancellation = cancellation;
+        UpdateSelectionState();
         StartWorkflowButton.IsEnabled = false;
         CancelWorkflowButton.IsEnabled = true;
+        WorkflowProgressBar.IsIndeterminate = definition.RepeatSequence;
         WorkflowProgressBar.Minimum = 0;
         var operationCount = selected.Count * ((definition.CloseFoxhole ? 1 : 0) + (definition.CloseSteam ? 1 : 0) + (definition.LaunchSteam ? 1 : 0) + (definition.LaunchFoxhole ? 1 : 0));
         WorkflowProgressBar.Maximum = Math.Max(1, operationCount);
@@ -2521,8 +2802,32 @@ var foreground = GetForegroundWindow();
         await _workflowTask;
     }
 
+    private List<GameAccount> ResolveWorkflowAccounts(WorkflowPreset definition)
+    {
+        var ordered = _accounts.ToList();
+        if (definition.StartAccountId is Guid startId && definition.EndAccountId is Guid endId)
+        {
+            var first = ordered.FindIndex(account => account.Id == startId);
+            var last = ordered.FindIndex(account => account.Id == endId);
+            if (first >= 0 && last >= 0)
+                return first <= last ? ordered.Skip(first).Take(last - first + 1).ToList()
+                    : ordered.Skip(first).Concat(ordered.Take(last + 1)).ToList();
+        }
+        return ordered.Where(account => definition.AccountIds.Contains(account.Id)).ToList();
+    }
+
+    private async Task WaitForWorkflowSteamAsync(GameAccount account, IProgress<WorkflowProgress> progress, CancellationToken cancellationToken)
+    {
+        await _steamProcessWaiter.WaitAsync(account,
+            candidate => SteamWindowManager.FindSteamProcesses(_accounts.ToArray()).Any(target => target.AccountId == candidate.Id),
+            TimeSpan.FromSeconds(90), progress, cancellationToken,
+            candidate => SteamWindowManager.FindAccountsWithConfirmedSteamWebHelperHangDialog(_accounts.ToArray(), _configuration.SteamPath)
+                .Any(match => match.Id == candidate.Id));
+    }
+
     private async Task RunWorkflowPresetAsync(WorkflowPreset definition, IReadOnlyList<GameAccount> accounts, CancellationTokenSource cancellation)
     {
+        var sequentialLaunch = definition.SequentialLaunch || definition.RepeatSequence || definition.ClosePassedSteam;
         var completed = 0;
         var cts = cancellation.Token;
         void Report(string account, string action) => WorkflowStatusText.Text = $"{completed}/{WorkflowProgressBar.Maximum:N0} — {account}: {action}";
@@ -2593,26 +2898,69 @@ var foreground = GetForegroundWindow();
                 }
                 if (definition.LaunchSteam)
                 {
-                    foreach (var account in accounts)
+                    if (sequentialLaunch)
                     {
-                        cts.ThrowIfCancellationRequested(); Report(account.Label, "Starting Steam");
-                        var process = await _launcher.LaunchAsync(_configuration, account, launchGame: false, cts); process?.Dispose();
-                        await ((App)Application.Current).WriteLogAsync("Information", $"Workflow Steam launch requested: account={account.Id}; backend={account.Backend}");
-                        if (definition.LaunchFoxhole)
-                        await _steamProcessWaiter.WaitAsync(account, candidate => SteamWindowManager.FindSteamProcesses(_accounts).Any(target => target.AccountId == candidate.Id), TimeSpan.FromSeconds(90), progress, cts);
-                        completed++; WorkflowProgressBar.Value = completed;
+                        foreach (var account in accounts)
+                        {
+                            cts.ThrowIfCancellationRequested(); Report(account.Label, "Starting Steam");
+                            var process = await _launcher.LaunchAsync(_configuration, account, launchGame: false, cts); process?.Dispose();
+                            await ((App)Application.Current).WriteLogAsync("Information", $"Workflow Steam launch requested: account={account.Id}; backend={account.Backend}");
+                            await WaitForWorkflowSteamAsync(account, progress, cts);
+                            completed++; WorkflowProgressBar.Value = completed;
+                        }
+                    }
+                    else
+                    {
+                        await Task.WhenAll(accounts.Select(async account =>
+                        {
+                            cts.ThrowIfCancellationRequested(); Report(account.Label, "Starting Steam");
+                            var process = await _launcher.LaunchAsync(_configuration, account, launchGame: false, cts); process?.Dispose();
+                            await ((App)Application.Current).WriteLogAsync("Information", $"Workflow Steam launch requested: account={account.Id}; backend={account.Backend}");
+                            await WaitForWorkflowSteamAsync(account, progress, cts);
+                        }));
+                        completed += accounts.Count;
+                        WorkflowProgressBar.Value = Math.Min(completed, WorkflowProgressBar.Maximum);
                     }
                 }
                 if (definition.LaunchFoxhole)
                 {
-                    await _workflow.RunAsync(accounts, async (account, token) =>
+                    if (!sequentialLaunch)
+                    {
+                        await LaunchFoxholeAccountsTogetherAsync(accounts, progress, cts);
+                        completed += accounts.Count;
+                        WorkflowProgressBar.Value = Math.Min(completed, WorkflowProgressBar.Maximum);
+                    }
+                    else
+                    {
+                    await _workflow.RunSequentialAsync(accounts, Math.Clamp(definition.MaxOnline, 1, 10), async (account, token) =>
+                    {
+                        if (!SteamWindowManager.FindSteamProcesses(_accounts.ToArray()).Any(target => target.AccountId == account.Id))
+                        {
+                            var steamProcess = await _launcher.LaunchAsync(_configuration, account, launchGame: false, token);
+                            steamProcess?.Dispose();
+                        }
+                        await WaitForWorkflowSteamAsync(account, progress, token);
+                    }, async (account, token) =>
                     {
                         SetLastFoxholeAccount(account);
                         var process = await _launcher.LaunchAsync(_configuration, account, launchGame: true, token);
                         process?.Dispose();
                         await ((App)Application.Current).WriteLogAsync("Information", $"Workflow Foxhole launch requested: account={account.Id}; backend={account.Backend}");
-                    }, () => _discovery.Scan(_accounts), TimeSpan.FromMinutes(2), progress, cts);
+                    }, () => _discovery.Scan(_accounts.ToArray()), definition.ClosePassedSteam
+                        ? async (passedAccounts, token) =>
+                        {
+                            foreach (var passedAccount in passedAccounts)
+                            {
+                                token.ThrowIfCancellationRequested();
+                                var result = await new SteamShutdownService().ExitSelectedAsync(_accounts.ToArray(), passedAccount, _configuration.SteamPath);
+                                if (result.Issues.Count > 0)
+                                    throw new InvalidOperationException(string.Join(" ", result.Issues));
+                            }
+                        }
+                        : null,
+                        definition.ClosePassedSteam, TimeSpan.FromMinutes(2), progress, cts, definition.RepeatSequence);
                     completed += accounts.Count;
+                    }
                 }
             }
             WorkflowProgressBar.Value = WorkflowProgressBar.Maximum;
@@ -2635,11 +2983,63 @@ var foreground = GetForegroundWindow();
         finally
         {
             if (definition.KeepOnline && !_shutdownCleanupDone) await ClearKeepOnlineRecoveryAsync();
+            WorkflowProgressBar.IsIndeterminate = false;
             cancellation.Dispose();
             if (ReferenceEquals(_workflowCancellation, cancellation)) _workflowCancellation = null;
-            StartWorkflowButton.IsEnabled = true;
+            UpdateSelectionState();
+            StartWorkflowButton.IsEnabled = WorkflowPresetCombo.SelectedItem is WorkflowPreset;
             CancelWorkflowButton.IsEnabled = false;
             RefreshWindows();
+        }
+    }
+
+    private async Task LaunchFoxholeAccountsTogetherAsync(IReadOnlyList<GameAccount> accounts,
+        IProgress<WorkflowProgress> progress, CancellationToken cancellationToken)
+    {
+        var before = await Task.Run(() => _discovery.Scan(_accounts.ToArray())
+            .Where(window => window.AccountId is not null)
+            .GroupBy(window => window.AccountId!.Value)
+            .ToDictionary(group => group.Key, group => group.Select(window => window.ProcessId).ToHashSet()), cancellationToken);
+        var alreadyOpen = accounts.Where(account => before.ContainsKey(account.Id)).ToArray();
+        var pending = accounts.Except(alreadyOpen).ToDictionary(account => account.Id, account => account);
+        foreach (var account in alreadyOpen)
+            progress.Report(new WorkflowProgress(1, accounts.Count, account.Label, "Foxhole already open"));
+
+        var tasks = pending.Values.Select(LaunchAccountAsync);
+        await Task.WhenAll(tasks);
+        if (pending.Count == 0) return;
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(2);
+        while (pending.Count > 0 && DateTime.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var windows = await Task.Run(() => _discovery.Scan(_accounts.ToArray()), cancellationToken);
+            foreach (var account in pending.Values.ToArray())
+            {
+                var knownPids = before.GetValueOrDefault(account.Id) ?? new HashSet<uint>();
+                if (!windows.Any(window => window.AccountId == account.Id && !knownPids.Contains(window.ProcessId))) continue;
+                var completed = accounts.ToList().IndexOf(account) + 1;
+                progress.Report(new WorkflowProgress(completed, accounts.Count, account.Label, "Foxhole window detected"));
+                pending.Remove(account.Id);
+            }
+            if (pending.Count > 0) await Task.Delay(500, cancellationToken);
+        }
+        if (pending.Count > 0)
+            throw new TimeoutException($"Timed out waiting for Foxhole windows for: {string.Join(", ", pending.Values.Select(account => account.Label))}.");
+
+        async Task LaunchAccountAsync(GameAccount account)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!SteamWindowManager.FindSteamProcesses(_accounts.ToArray()).Any(target => target.AccountId == account.Id))
+            {
+                var steamProcess = await _launcher.LaunchAsync(_configuration, account, launchGame: false, cancellationToken);
+                steamProcess?.Dispose();
+            }
+            await WaitForWorkflowSteamAsync(account, progress, cancellationToken);
+            progress.Report(new WorkflowProgress(accounts.ToList().IndexOf(account), accounts.Count, account.Label, "Launching Foxhole"));
+            var process = await _launcher.LaunchAsync(_configuration, account, launchGame: true, cancellationToken);
+            process?.Dispose();
+            await ((App)Application.Current).WriteLogAsync("Information", $"Workflow Foxhole launch requested: account={account.Id}; backend={account.Backend}; mode=parallel");
         }
     }
 
@@ -2712,7 +3112,36 @@ var foreground = GetForegroundWindow();
         _ = RunWorkflowPresetAsync(item);
     }
 
-    private void WorkflowPreset_SelectionChanged(object sender, SelectionChangedEventArgs e) => StartWorkflowButton.IsEnabled = WorkflowPresetCombo.SelectedItem is not null;
+    private void WorkflowPreset_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (StartWorkflowButton is not null) StartWorkflowButton.IsEnabled = WorkflowPresetCombo.SelectedItem is not null && _workflowCancellation is null;
+        RefreshWorkflowSummary();
+    }
+
+    private void RefreshWorkflowSummary()
+    {
+        if (WorkflowSummaryText is null) return;
+        if (WorkflowPresetCombo.SelectedItem is not WorkflowPreset preset)
+        {
+            WorkflowSummaryText.Text = "Create or select a workflow to see its account range and launch steps.";
+            return;
+        }
+        var range = ResolveWorkflowAccounts(preset);
+        var actions = new List<string>();
+        if (preset.CloseFoxhole) actions.Add("close Foxhole");
+        if (preset.CloseSteam) actions.Add("close Steam");
+        if (preset.LaunchSteam) actions.Add("launch and verify Steam");
+        if (preset.LaunchFoxhole) actions.Add("launch Foxhole");
+        if (preset.KeepOnline) actions.Add("keep Foxhole online");
+        var summary = actions.Count == 0 ? "No steps configured" : string.Join(" → ", actions);
+        var rangeText = range.Count == 0 ? "No valid accounts" : $"{range.Count} accounts · {range[0].Label} to {range[^1].Label}";
+        if (preset.LaunchFoxhole) summary += (preset.SequentialLaunch || preset.RepeatSequence || preset.ClosePassedSteam)
+            ? $" · sequential, up to {Math.Clamp(preset.MaxOnline, 1, 10)} open"
+            : " · all selected accounts launch together";
+        if (preset.ClosePassedSteam) summary += " · exits Steam after each Foxhole closes";
+        if (preset.RepeatSequence) summary += " · repeats until cancelled";
+        WorkflowSummaryText.Text = $"{rangeText}\n{summary}";
+    }
 
     private void RefreshWorkflowFavorites()
     {
@@ -2758,6 +3187,7 @@ var foreground = GetForegroundWindow();
 
     private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        UiBackgrounds.Changed -= UiBackgrounds_Changed;
         if (_shutdownCleanupDone) return;
         e.Cancel = true;
         _shutdownCleanupDone = true;
@@ -2852,7 +3282,7 @@ var foreground = GetForegroundWindow();
         public Visibility MainVisibility => Account.IsMain || Account.Backend == LaunchBackend.DesktopWindowsUser ? Visibility.Visible : Visibility.Collapsed;
         public string MainBadgeText => Account.Backend == LaunchBackend.DesktopWindowsUser ? "DESKTOP" : "MAIN STEAM";
         public Visibility MainActionVisibility => Account.Backend == LaunchBackend.DesktopWindowsUser ? Visibility.Collapsed : Visibility.Visible;
-        public string MainButtonText => Account.IsMain ? "Main" : "Set main";
+        public string MainTooltipText => Account.IsMain ? "This is the main Steam account" : "Set this managed Steam client as the main Steam account";
         public event PropertyChangedEventHandler? PropertyChanged;
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")]

@@ -10,9 +10,9 @@ public sealed class AccountLauncher
     private readonly DesktopWindowsUserLauncher _desktopLauncher;
 
     public AccountLauncher(NativeWindowsUserLauncher? nativeLauncher = null, Action<string, string>? nativeLog = null,
-        DesktopWindowsUserLauncher? desktopLauncher = null)
+        DesktopWindowsUserLauncher? desktopLauncher = null, ManagedWindowsAccountService? managedWindowsAccounts = null)
     {
-        _nativeLauncher = nativeLauncher ?? new NativeWindowsUserLauncher(log: nativeLog);
+        _nativeLauncher = nativeLauncher ?? new NativeWindowsUserLauncher(log: nativeLog, managedWindowsAccounts: managedWindowsAccounts);
         _desktopLauncher = desktopLauncher ?? new DesktopWindowsUserLauncher();
     }
 

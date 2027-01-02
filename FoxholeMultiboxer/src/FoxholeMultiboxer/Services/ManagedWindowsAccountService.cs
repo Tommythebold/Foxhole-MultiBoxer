@@ -23,6 +23,8 @@ internal sealed record ManagedUserRequest(string Operation, Guid AccountId, stri
 internal sealed record ManagedUserResponse(bool Success, string? Sid, string? Error, string? Details = null);
 public sealed class ManagedWindowsAccountService
 {
+    private static readonly SemaphoreSlim RtssConfigurationGate = new(1, 1);
+
     public string GetFoxholeSaveGamesDirectory(GameAccount account)
     {
         var profile = account.Backend == LaunchBackend.DesktopWindowsUser
@@ -278,9 +280,77 @@ if (!HasProfileOwnershipMarker(account.WindowsUserSid, account.Id))
 
     public async Task<string> ConfigureRtssSteamExclusionsAsync(CancellationToken cancellationToken = default)
     {
-        var response = await InvokeElevatedAsync(new ManagedUserRequest("configureRtssSteamExclusions", Guid.Empty, "", null, null), cancellationToken);
-        if (!response.Success) throw new InvalidOperationException(response.Error ?? "RTSS profiles were not updated.");
-        return response.Details ?? "RTSS per-app profiles were updated.";
+        var result = await EnsureRtssSteamExclusionsAsync(cancellationToken);
+        return result is null
+            ? "RTSS is not installed; no RTSS settings were changed."
+            : "RTSS per-app exclusions are configured for Steam and Steam WebHelper.";
+    }
+
+    public bool IsRtssInstalled() => TryFindRtssInstallDirectory() is not null;
+
+    public async Task<string?> EnsureRtssSteamExclusionsAsync(CancellationToken cancellationToken = default)
+    {
+        await RtssConfigurationGate.WaitAsync(cancellationToken);
+        try
+        {
+            var installDirectory = TryFindRtssInstallDirectory();
+            if (installDirectory is null) return null;
+
+            var profilesDirectory = Path.Combine(installDirectory, "Profiles");
+            if (!RtssExclusionsAreConfigured(profilesDirectory))
+            {
+                ManagedUserResponse response;
+                try
+                {
+                    response = await InvokeElevatedAsync(new ManagedUserRequest("configureRtssSteamExclusions", Guid.Empty, "", null, null), cancellationToken);
+                }
+                catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new InvalidOperationException("RTSS exclusions are required before native Steam can launch. Approve the Windows administrator request and try again.", ex);
+                }
+                if (!response.Success) throw new InvalidOperationException(response.Error ?? "Required RTSS exclusions could not be configured.");
+                if (!RtssExclusionsAreConfigured(profilesDirectory))
+                    throw new InvalidOperationException("Windows approved the RTSS update, but the required Steam and Steam WebHelper exclusions could not be verified.");
+            }
+
+            return GetRtssProfileStamp(profilesDirectory);
+        }
+        finally { RtssConfigurationGate.Release(); }
+    }
+
+    private static bool RtssExclusionsAreConfigured(string profilesDirectory) =>
+        new[] { "steam.exe.cfg", "steamwebhelper.exe.cfg" }
+            .All(name => File.Exists(Path.Combine(profilesDirectory, name)) &&
+                IsRtssHookingDisabled(File.ReadAllText(Path.Combine(profilesDirectory, name))));
+
+    private static bool IsRtssHookingDisabled(string content)
+    {
+        var lines = content.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+        var sectionStart = Array.FindIndex(lines, line => line.Trim().Equals("[Hooking]", StringComparison.OrdinalIgnoreCase));
+        if (sectionStart < 0) return false;
+        var sectionEnd = Array.FindIndex(lines, sectionStart + 1, line =>
+            line.TrimStart().StartsWith("[", StringComparison.Ordinal) && line.TrimEnd().EndsWith("]", StringComparison.Ordinal));
+        if (sectionEnd < 0) sectionEnd = lines.Length;
+        for (var i = sectionStart + 1; i < sectionEnd; i++)
+        {
+            var line = lines[i].Trim();
+            var equals = line.IndexOf('=');
+            if (equals > 0 && line[..equals].Trim().Equals("EnableHooking", StringComparison.OrdinalIgnoreCase))
+                return line[(equals + 1)..].Trim() == "0";
+        }
+        return false;
+    }
+
+    private static string GetRtssProfileStamp(string profilesDirectory)
+    {
+        using var hash = SHA256.Create();
+        foreach (var name in new[] { "steam.exe.cfg", "steamwebhelper.exe.cfg" })
+        {
+            var bytes = File.ReadAllBytes(Path.Combine(profilesDirectory, name));
+            hash.TransformBlock(bytes, 0, bytes.Length, bytes, 0);
+        }
+        hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        return Convert.ToHexString(hash.Hash!);
     }
 
     public async Task RemoveAsync(GameAccount account, CancellationToken cancellationToken = default)
@@ -442,13 +512,21 @@ private static async Task<T> ReadPipeMessageAsync<T>(Stream pipe, CancellationTo
 
     private static string FindRtssInstallDirectory()
     {
+        return TryFindRtssInstallDirectory()
+            ?? throw new DirectoryNotFoundException("Foxhole Multiboxer could not find RTSS.exe. Start RTSS once or install RTSS in its standard Program Files folder, then retry.");
+    }
+
+    private static string? TryFindRtssInstallDirectory()
+    {
         foreach (var process in Process.GetProcessesByName("RTSS"))
         {
             using (process)
             {
                 try
                 {
-                    var executablePath = process.MainModule?.FileName;
+                    var executablePath = NativeWindowsUserLauncher.GetProcessImagePath(process.Id);
+                    if (string.IsNullOrWhiteSpace(executablePath))
+                        executablePath = process.MainModule?.FileName;
                     if (!string.IsNullOrWhiteSpace(executablePath)
                         && Path.GetFileName(executablePath).Equals("RTSS.exe", StringComparison.OrdinalIgnoreCase)
                         && File.Exists(executablePath))
@@ -469,7 +547,27 @@ private static async Task<T> ReadPipeMessageAsync<T>(Stream pipe, CancellationTo
         {
             if (File.Exists(Path.Combine(directory, "RTSS.exe"))) return directory;
         }
-        throw new DirectoryNotFoundException("Foxhole Multiboxer could not find RTSS.exe. Start RTSS once or install RTSS in its standard Program Files folder, then retry.");
+
+        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+        {
+            try
+            {
+                using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+                using var uninstall = baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall");
+                if (uninstall is null) continue;
+                foreach (var subKeyName in uninstall.GetSubKeyNames())
+                {
+                    using var app = uninstall.OpenSubKey(subKeyName);
+                    var displayName = app?.GetValue("DisplayName") as string;
+                    if (displayName?.Contains("RivaTuner Statistics Server", StringComparison.OrdinalIgnoreCase) != true) continue;
+                    var location = app?.GetValue("InstallLocation") as string;
+                    if (!string.IsNullOrWhiteSpace(location) && File.Exists(Path.Combine(location, "RTSS.exe"))) return location;
+                }
+            }
+            catch (SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return null;
     }
 
     private static string DisableRtssHooking(string content)

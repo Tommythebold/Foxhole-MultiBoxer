@@ -13,6 +13,31 @@ public static class NativeSteamInstanceService
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "FoxholeMultiboxerV2", "SteamInstances", accountId.ToString("N"));
 
+    internal static bool HasCurrentRtssProfileStamp(Guid accountId, string profileStamp)
+    {
+        var path = Path.Combine(InstanceDirectory(accountId), ".rtss-profile-stamp");
+        try { return File.Exists(path) && string.Equals(File.ReadAllText(path), profileStamp, StringComparison.Ordinal); }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    internal static void SaveRtssProfileStamp(Guid accountId, string profileStamp)
+    {
+        var root = InstanceDirectory(accountId);
+        RejectReparseAncestors(root);
+        var path = Path.Combine(root, ".rtss-profile-stamp");
+        var temporaryPath = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(temporaryPath, profileStamp, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+
     internal static string? FindSteamApps(string gamePath)
     {
         var directory = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(gamePath))!);

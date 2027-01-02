@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Security;
 using System.Security.Principal;
 using FoxholeMultiboxer.Models;
 
@@ -58,9 +59,9 @@ public sealed class SteamShutdownService
     }
 
     public async Task<SteamExitResult> ExitSelectedAsync(IReadOnlyList<GameAccount> accounts, GameAccount account,
-        string? desktopSteamPath = null)
+        string? desktopSteamPath = null, bool includeMainAccount = false)
     {
-        if (!CanCloseAccount(account)) return new(0, [$"{account.Label}: main Steam is protected."]);
+        if (!includeMainAccount && !CanCloseAccount(account)) return new(0, [$"{account.Label}: main Steam is protected."]);
         if (account.Backend == LaunchBackend.DesktopWindowsUser)
             return await ExitDesktopSteamAsync(accounts, account, desktopSteamPath);
         var targets = SteamWindowManager.FindSteamProcesses(accounts)
@@ -70,6 +71,77 @@ public sealed class SteamShutdownService
         new NativeWindowsUserLauncher().ExitAccountSteamClient(account);
         await Task.CompletedTask;
         return new(1, []);
+    }
+
+    public async Task<SteamExitResult> ExitConfirmedUnresponsiveAsync(IReadOnlyList<GameAccount> accounts,
+        GameAccount account, string? desktopSteamPath)
+    {
+        if (account.Backend == LaunchBackend.NativeWindowsUser)
+            return await ExitSelectedAsync(accounts, account, desktopSteamPath, includeMainAccount: true);
+        if (account.Backend != LaunchBackend.DesktopWindowsUser || string.IsNullOrWhiteSpace(desktopSteamPath) ||
+            !File.Exists(desktopSteamPath)) return new(0, [$"{account.Label}: the Steam installation could not be verified."]);
+
+        try
+        {
+            var accountSid = WindowDiscovery.GetAccountSid(account);
+            var currentSid = WindowsIdentity.GetCurrent().User?.Value;
+            if (string.IsNullOrWhiteSpace(accountSid) || !string.Equals(accountSid, currentSid, StringComparison.OrdinalIgnoreCase) ||
+                accounts.Count(other => string.Equals(WindowDiscovery.GetAccountSid(other), accountSid, StringComparison.OrdinalIgnoreCase)) != 1)
+                return new(0, [$"{account.Label}: the Windows account identity is ambiguous or does not match the current user."]);
+
+            var expectedSteam = Path.GetFullPath(desktopSteamPath);
+            var expectedHelper = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(expectedSteam)!, "bin", "cef", "cef.win64", "steamwebhelper.exe"));
+            var targets = new List<Process>();
+            foreach (var name in new[] { "steam", "steamwebhelper" })
+            {
+                foreach (var process in Process.GetProcessesByName(name))
+                {
+                    var keep = false;
+                    try
+                    {
+                        var ownerSid = WindowDiscovery.GetProcessOwnerSid(checked((uint)process.Id));
+                        var imagePath = NativeWindowsUserLauncher.GetProcessImagePath(process.Id);
+                        var expectedPath = name.Equals("steam", StringComparison.OrdinalIgnoreCase) ? expectedSteam : expectedHelper;
+                        if (string.Equals(ownerSid, accountSid, StringComparison.OrdinalIgnoreCase) && imagePath is not null &&
+                            string.Equals(Path.GetFullPath(imagePath), expectedPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            targets.Add(process);
+                            keep = true;
+                        }
+                    }
+                    finally { if (!keep) process.Dispose(); }
+                }
+            }
+            if (!targets.Any(process => process.ProcessName.Equals("steam", StringComparison.OrdinalIgnoreCase)))
+            {
+                foreach (var process in targets) process.Dispose();
+                return new(0, [$"{account.Label}: the matching Steam client could not be verified."]);
+            }
+
+            try
+            {
+                foreach (var process in targets)
+                    try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                    catch (InvalidOperationException) { }
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                while (DateTime.UtcNow < deadline && targets.Any(process => !process.HasExited)) await Task.Delay(200);
+                return targets.Any(process => !process.HasExited)
+                    ? new(0, [$"{account.Label}: some verified Steam processes did not exit."])
+                    : new(1, []);
+            }
+            finally { foreach (var process in targets) process.Dispose(); }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IdentityNotMappedException or
+                                   System.ComponentModel.Win32Exception or IOException or SecurityException or UnauthorizedAccessException)
+        {
+            return new(0, [$"{account.Label}: Steam could not be safely exited: {ex.Message}"]);
+        }
+    }
+
+    public async Task<IReadOnlyList<SteamExitResult>> ExitAllAsync(IReadOnlyList<GameAccount> accounts, string? desktopSteamPath = null)
+    {
+        var exits = accounts.Select(account => Task.Run(() => ExitSelectedAsync(accounts, account, desktopSteamPath, includeMainAccount: true)));
+        return await Task.WhenAll(exits);
     }
 
     private static async Task<SteamExitResult> ExitDesktopSteamAsync(IReadOnlyList<GameAccount> accounts,

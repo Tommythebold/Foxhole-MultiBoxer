@@ -11,6 +11,7 @@ public sealed class SteamAvatarService
 {
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(12) };
     private readonly ConcurrentDictionary<Guid, Task<BitmapImage?>> _pending = new();
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _downloadGates = new(StringComparer.Ordinal);
     private readonly string _cacheDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "FoxholeMultiboxerV2", "avatars");
@@ -24,35 +25,48 @@ public sealed class SteamAvatarService
     }
 
     public async Task<BitmapImage?> LoadAsync(GameAccount account, AppConfiguration? configuration = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool forceRefresh = false)
     {
         var id = FindSteamId(account, configuration);
         if (id is null) return null;
-        var task = _pending.GetOrAdd(account.Id, _ => DownloadAsync(id, cancellationToken));
+        if (forceRefresh) return await DownloadAsync(id, cancellationToken, forceRefresh: true);
+        var task = _pending.GetOrAdd(account.Id, _ => DownloadAsync(id, cancellationToken, forceRefresh: false));
         var avatar = await task;
         _pending.TryRemove(account.Id, out _);
         return avatar;
     }
 
-    private async Task<BitmapImage?> DownloadAsync(string id, CancellationToken cancellationToken)
+    private async Task<BitmapImage?> DownloadAsync(string id, CancellationToken cancellationToken, bool forceRefresh)
     {
-        Directory.CreateDirectory(_cacheDirectory);
+        var gate = _downloadGates.GetOrAdd(id, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
         var path = CachePath(id);
-        if (File.Exists(path)) return Load(path);
 
         try
         {
+            Directory.CreateDirectory(_cacheDirectory);
+            if (!forceRefresh && File.Exists(path)) return Load(path);
             var profile = await Client.GetStringAsync($"https://steamcommunity.com/profiles/{id}/?xml=1", cancellationToken);
             var avatarUrl = XDocument.Parse(profile).Descendants("avatarFull").FirstOrDefault()?.Value;
             if (string.IsNullOrWhiteSpace(avatarUrl)) return null;
             var image = await Client.GetByteArrayAsync(avatarUrl, cancellationToken);
-            await File.WriteAllBytesAsync(path, image, cancellationToken);
+            var temporaryPath = path + ".tmp-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                await File.WriteAllBytesAsync(temporaryPath, image, cancellationToken);
+                File.Move(temporaryPath, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+            }
             return Load(path);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException or System.Xml.XmlException)
         {
-            return null;
+            return File.Exists(path) ? Load(path) : null;
         }
+        finally { gate.Release(); }
     }
 
     private static string? FindSteamId(GameAccount account, AppConfiguration? configuration)

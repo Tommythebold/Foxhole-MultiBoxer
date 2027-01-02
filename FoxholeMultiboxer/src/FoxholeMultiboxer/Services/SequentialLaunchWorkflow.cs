@@ -13,10 +13,11 @@ public sealed class SequentialLaunchWorkflow
         bool closePassedAccounts,
         TimeSpan gameStartTimeout,
         IProgress<WorkflowProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool repeatSequence = false)
     {
         if (accounts.Count == 0) throw new ArgumentException("Select at least one account for the workflow.", nameof(accounts));
-        if (maxOpenGames is < 1 or > 3) throw new ArgumentOutOfRangeException(nameof(maxOpenGames), "Sequential mode supports one to three open Foxhole clients.");
+        if (maxOpenGames is < 1 or > 10) throw new ArgumentOutOfRangeException(nameof(maxOpenGames), "Sequential workflows support one to ten open Foxhole clients.");
         var steamStarted = new HashSet<Guid>();
         var activeGames = new Dictionary<uint, int>();
         var completedAccounts = 0;
@@ -39,21 +40,36 @@ public sealed class SequentialLaunchWorkflow
             }
         }
 
-        for (var index = 0; index < accounts.Count; index++)
+        var index = 0;
+        var cycle = 1;
+        while (index < accounts.Count || repeatSequence)
         {
+            if (index >= accounts.Count)
+            {
+                if (!repeatSequence) break;
+                index = 0;
+                cycle++;
+                progress?.Report(new WorkflowProgress(completedAccounts, accounts.Count, accounts[0].Label, $"Cycle {cycle}: returning to the start account"));
+            }
             cancellationToken.ThrowIfCancellationRequested();
             var account = accounts[index];
 
-            while (activeGames.Count >= maxOpenGames)
+            while (activeGames.Count >= maxOpenGames || activeGames.Values.Contains(index))
             {
                 var openCount = activeGames.Count;
+                var needsSlot = activeGames.Count >= maxOpenGames;
                 progress?.Report(new WorkflowProgress(completedAccounts, accounts.Count, account.Label,
-                    $"Waiting for a slot ({openCount}/{maxOpenGames} Foxhole clients open)"));
-                var closedPids = await WaitForClosedPidsAsync(activeGames.Keys, scanWindows, cancellationToken);
+                    !needsSlot && activeGames.Values.Contains(index)
+                        ? $"Waiting for this account's existing Foxhole window ({openCount}/{maxOpenGames} clients open)"
+                        : $"Waiting for a slot ({openCount}/{maxOpenGames} Foxhole clients open)"));
+                var pidsToWait = !needsSlot && activeGames.Values.Contains(index)
+                    ? activeGames.Where(pair => pair.Value == index).Select(pair => pair.Key)
+                    : activeGames.Keys;
+                var closedPids = await WaitForClosedPidsAsync(pidsToWait, scanWindows, cancellationToken);
                 await CompleteClosedGamesAsync(closedPids);
             }
 
-var preloadEnd = Math.Min(accounts.Count, index + 3);
+            var preloadEnd = Math.Min(accounts.Count, index + 3);
             for (var preloadIndex = index; preloadIndex < preloadEnd; preloadIndex++)
             {
                 var queuedAccount = accounts[preloadIndex];
@@ -63,7 +79,17 @@ var preloadEnd = Math.Min(accounts.Count, index + 3);
                 await launchSteam(queuedAccount, cancellationToken);
             }
 
-            var knownPids = (await ScanWindowsAsync(scanWindows, cancellationToken)).Select(window => window.ProcessId).ToHashSet();
+            var knownWindows = await ScanWindowsAsync(scanWindows, cancellationToken);
+            var knownPids = knownWindows.Select(window => window.ProcessId).ToHashSet();
+            var alreadyOpen = knownWindows.Where(window => window.AccountId == account.Id).Select(window => window.ProcessId).Distinct().ToArray();
+            if (alreadyOpen.Length > 0)
+            {
+                foreach (var pid in alreadyOpen) activeGames[pid] = index;
+                progress?.Report(new WorkflowProgress(completedAccounts, accounts.Count, account.Label,
+                    $"Foxhole already open ({activeGames.Count}/{maxOpenGames} at once)"));
+                index++;
+                continue;
+            }
             progress?.Report(new WorkflowProgress(index, accounts.Count, account.Label, "Launching Foxhole"));
             await launchFoxhole(account, cancellationToken);
             progress?.Report(new WorkflowProgress(index, accounts.Count, account.Label, "Waiting for a new Foxhole window"));
@@ -72,7 +98,9 @@ var preloadEnd = Math.Min(accounts.Count, index + 3);
             while (DateTime.UtcNow < deadline)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var started = (await ScanWindowsAsync(scanWindows, cancellationToken)).Where(window => !knownPids.Contains(window.ProcessId)).Select(window => window.ProcessId).ToHashSet();
+                var started = (await ScanWindowsAsync(scanWindows, cancellationToken))
+                    .Where(window => window.AccountId == account.Id && !knownPids.Contains(window.ProcessId))
+                    .Select(window => window.ProcessId).ToHashSet();
                 if (started.Count > 0)
                 {
                     gamePids = started;
@@ -86,6 +114,7 @@ var preloadEnd = Math.Min(accounts.Count, index + 3);
             foreach (var pid in gamePids) activeGames[pid] = index;
             progress?.Report(new WorkflowProgress(completedAccounts, accounts.Count, account.Label,
                 $"Foxhole open ({activeGames.Count}/{maxOpenGames} at once)"));
+            index++;
         }
 
         while (activeGames.Count > 0)

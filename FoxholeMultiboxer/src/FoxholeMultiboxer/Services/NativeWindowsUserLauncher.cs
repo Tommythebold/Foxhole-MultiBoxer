@@ -21,11 +21,14 @@ public sealed class NativeWindowsUserLauncher
 
     private readonly WindowsCredentialVault _credentials;
     private readonly Action<string, string>? _log;
+    private readonly ManagedWindowsAccountService _managedWindowsAccounts;
 
-    public NativeWindowsUserLauncher(WindowsCredentialVault? credentials = null, Action<string, string>? log = null)
+    public NativeWindowsUserLauncher(WindowsCredentialVault? credentials = null, Action<string, string>? log = null,
+        ManagedWindowsAccountService? managedWindowsAccounts = null)
     {
         _credentials = credentials ?? new WindowsCredentialVault();
         _log = log;
+        _managedWindowsAccounts = managedWindowsAccounts ?? new ManagedWindowsAccountService();
     }
 
     public Process Launch(AppConfiguration configuration, GameAccount account, bool launchGame,
@@ -116,8 +119,15 @@ public sealed class NativeWindowsUserLauncher
         if (launchGame && !File.Exists(gamePath))
             throw new FileNotFoundException("The configured Foxhole Win64 shipping executable was not found.", gamePath);
 
+        if (_managedWindowsAccounts.IsRtssInstalled() && !configuration.NativeRtssFixCompleted)
+            throw new InvalidOperationException("RTSS is installed and the required fix has not been run. Open Settings and click 'Run RTSS fix now' before launching native Steam.");
+
         var steamExe = NativeSteamInstanceService.EnsureInstance(configuration, account, userSid);
         Log("Information", $"native_launch event=steam_instance_ready operation={operationId}");
+        var rtssProfileStamp = _managedWindowsAccounts.EnsureRtssSteamExclusionsAsync(cancellationToken)
+            .GetAwaiter().GetResult();
+        if (rtssProfileStamp is not null)
+            Log("Information", $"native_launch event=rtss_exclusions_verified operation={operationId}");
         if (launchGame && FindAccountGameProcess(userSid.Value) is { } existingGame)
         {
             var existingGameId = existingGame.Id;
@@ -139,9 +149,14 @@ var unresponsiveSteamUi = currentSteam is not null &&
         if (unresponsiveSteamUi)
             Log("Warning", $"native_launch event=unresponsive_steam_ui_detected operation={operationId} pid={currentSteam!.Id} recovery=clean_restart");
 
+        var rtssRestartRequired = rtssProfileStamp is not null &&
+            !NativeSteamInstanceService.HasCurrentRtssProfileStamp(account.Id, rtssProfileStamp);
+        if (rtssRestartRequired && currentSteam is not null)
+            Log("Information", $"native_launch event=rtss_profile_restart_required operation={operationId} pid={currentSteam.Id}");
+
 TryDismissVulkanRuntimeDialog(steamExe, operationId);
         var needsCleanRestart = currentSteam is null ||
-            !SamePath(GetProcessImagePath(currentSteam.Id), steamExe) || staleGameRequest || unresponsiveSteamUi;
+            !SamePath(GetProcessImagePath(currentSteam.Id), steamExe) || staleGameRequest || unresponsiveSteamUi || rtssRestartRequired;
         currentSteam?.Dispose();
         Log("Information", $"native_launch event=restart_decision operation={operationId} cleanRestart={needsCleanRestart} runningSteam={currentSteam is not null}");
 
@@ -153,6 +168,7 @@ TryDismissVulkanRuntimeDialog(steamExe, operationId);
         }
         else if (!launchGame && FindSteamProcess(userSid.Value) is { } existing)
         {
+            if (rtssProfileStamp is not null) NativeSteamInstanceService.SaveRtssProfileStamp(account.Id, rtssProfileStamp);
             Log("Information", $"native_launch event=existing_steam_returned operation={operationId} pid={existing.Id}");
             return existing;
         }
@@ -233,9 +249,11 @@ var connectionLog = Path.Combine(Path.GetDirectoryName(steamExe)!, "logs", "conn
                 throw new InvalidOperationException("Foxhole did not stay responsive after two launch attempts. MultiBoxer restarted this account's Steam and left it open; check the game account or try Foxhole again.");
             }
 
-            return FindSteamProcess(userSid.Value) ?? (processInfo.ProcessId != 0
+            var launchedSteam = FindSteamProcess(userSid.Value) ?? (processInfo.ProcessId != 0
                 ? Process.GetProcessById(checked((int)processInfo.ProcessId))
                 : throw new InvalidOperationException("The selected account's Steam client stopped while Foxhole was launching."));
+            if (rtssProfileStamp is not null) NativeSteamInstanceService.SaveRtssProfileStamp(account.Id, rtssProfileStamp);
+            return launchedSteam;
         }
         finally
         {

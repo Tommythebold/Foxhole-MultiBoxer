@@ -1,6 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
+using System.Windows.Threading;
+using System.Windows.Data;
 using FoxholeMultiboxer.Models;
 using FoxholeMultiboxer.Services;
 
@@ -13,6 +16,9 @@ public partial class MainWindow
     private bool _showFloating = true;
     private bool _previewReady;
     private nint _highlighted;
+    private readonly Dictionary<string, PreviewCountdownTimer> _countdownTimers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DispatcherTimer _countdownTick = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private bool _timerFlashPhase;
     private PreviewLayoutPreset PreviewSettings => _configuration.PreviewSettings;
     private DisplayMonitor? PreviewDisplay => PreviewMonitor.SelectedItem as DisplayMonitor;
 
@@ -27,6 +33,10 @@ public partial class MainWindow
         PreviewMonitor.ItemsSource = _monitors;
         LoadPreviewControls();
         _showFloating = true;
+        ShowPreviewsTopToggle.IsChecked = _showFloating;
+        ShowPreviewTimersTopToggle.IsChecked = _configuration.ShowPreviewTimers;
+        GameHotkeysTopToggle.IsChecked = _configuration.GameHotkeysEnabled;
+        _countdownTick.Tick += (_, _) => TickPreviewTimers();
         SyncFloatingPreviews();
     }
 
@@ -111,6 +121,8 @@ public partial class MainWindow
             index++;
         }
         HighlightPreviews(true);
+        UpdateCountdownTickState();
+        UpdateFloatingPreviewHotkeys();
     }
 
     private void HighlightPreviews(bool force = false)
@@ -190,8 +202,32 @@ public partial class MainWindow
     {
         if (_windows.Count == 0) return;
         _showFloating = !_showFloating;
+        ShowPreviewsTopToggle.IsChecked = _showFloating;
         SyncFloatingPreviews();
         if (_page == "Previews") RefreshPreviewThumbnails();
+    }
+
+    private void ShowPreviewsTop_Click(object sender, RoutedEventArgs e)
+    {
+        _showFloating = ShowPreviewsTopToggle.IsChecked == true;
+        if (_showFloating && !PreviewSettings.Slots.Take(_windows.Count).Any(slot => slot.Enabled))
+            foreach (var slot in PreviewSettings.Slots) slot.Enabled = true;
+        SyncFloatingPreviews();
+        if (_page == "Previews") RefreshPreviewThumbnails();
+    }
+
+    private void ShowPreviewTimersTop_Click(object sender, RoutedEventArgs e)
+    {
+        _configuration.ShowPreviewTimers = ShowPreviewTimersTopToggle.IsChecked == true;
+        UpdateFloatingPreviewHotkeys();
+        _ = SaveAsync();
+    }
+
+    private void GameHotkeysTop_Click(object sender, RoutedEventArgs e)
+    {
+        _configuration.GameHotkeysEnabled = GameHotkeysTopToggle.IsChecked == true;
+        RegisterHotkeys(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        _ = SaveAsync();
     }
 
     private void FloatPreviews_Click(object sender, RoutedEventArgs e)
@@ -235,7 +271,9 @@ public partial class MainWindow
         var created = false;
         if (_floating is null)
         {
-            _floating = new FloatingPreviewWorkspace(clientWindow => _ = FocusTrackedGameWindow(clientWindow), PreviewWorkspaceMoved);
+            _floating = new FloatingPreviewWorkspace(
+                clientWindow => _ = FocusTrackedGameWindow(clientWindow), PreviewWorkspaceMoved,
+                AdjustPreviewTimer, StartPreviewTimer, StopPreviewTimer, TogglePreviewTimer);
             created = true;
         }
         var tiles = BuildFloatingPreviewTiles(visible);
@@ -272,9 +310,97 @@ public partial class MainWindow
             AddGameHotkey(badges, client, BackgroundInputAction.RightHold, "RightHold", "RMB", Color.FromRgb(196, 181, 253));
             AddGameHotkey(badges, client, BackgroundInputAction.VSpam, "VSpam", "V", Color.FromRgb(96, 165, 250));
             AddGameHotkey(badges, client, BackgroundInputAction.TrainSlow, "TrainSlow", "TRAIN", Color.FromRgb(45, 212, 191));
-            tiles.Add(new FloatingPreviewTile(client, string.Join(" · ", identityParts), badges));
+            var timer = GetCountdownTimer(client);
+            var timerColor = timer.IsAlerting ? Color.FromRgb(255, 75, 96)
+                : timer.IsRunning ? Color.FromRgb(83, 231, 163) : Color.FromRgb(94, 196, 255);
+            tiles.Add(new FloatingPreviewTile(client, string.Join(" · ", identityParts), badges,
+                FormatTimerValue(timer), timerColor, timer.IsRunning, _configuration.ShowPreviewTimers,
+                timer.IsAlerting, _timerFlashPhase));
         }
         return tiles;
+    }
+
+    private string GetTimerKey(GameWindow client) => client.AccountId is Guid id
+        ? $"account:{id:N}"
+        : !string.IsNullOrWhiteSpace(client.AccountLabel) ? $"label:{client.AccountLabel.Trim()}" : $"process:{client.ProcessId}";
+
+    private PreviewCountdownTimer GetCountdownTimer(GameWindow client)
+    {
+        var key = GetTimerKey(client);
+        if (_countdownTimers.TryGetValue(key, out var timer)) return timer;
+        var minutes = client.AccountId is Guid id && _configuration.PreviewTimerMinutes.TryGetValue($"account:{id:N}", out var saved)
+            ? saved : 1;
+        timer = new PreviewCountdownTimer(minutes);
+        _countdownTimers[key] = timer;
+        return timer;
+    }
+
+    private static string FormatTimerValue(PreviewCountdownTimer timer, DateTimeOffset? now = null)
+    {
+        if (!timer.IsRunning) return timer.IsAlerting ? "00:00" : $"{timer.Minutes} min";
+        var seconds = (int)Math.Ceiling(timer.Remaining(now ?? DateTimeOffset.UtcNow).TotalSeconds);
+        return seconds >= 3600 ? $"{seconds / 3600}:{seconds % 3600 / 60:00}:{seconds % 60:00}" : $"{seconds / 60:00}:{seconds % 60:00}";
+    }
+
+    private void AdjustPreviewTimer(GameWindow client, int minutes)
+    {
+        var timer = GetCountdownTimer(client);
+        timer.Adjust(minutes, DateTimeOffset.UtcNow);
+        SavePreviewTimerMinutes(client, timer);
+        UpdateCountdownTickState();
+        UpdateFloatingPreviewHotkeys();
+        _ = SaveAsync();
+    }
+
+    private void TogglePreviewTimer(GameWindow client)
+    {
+        var timer = GetCountdownTimer(client);
+        if (timer.IsRunning) timer.Stop(); else timer.Start(DateTimeOffset.UtcNow);
+        UpdateCountdownTickState();
+        UpdateFloatingPreviewHotkeys();
+    }
+
+    private void StartPreviewTimer(GameWindow client)
+    {
+        GetCountdownTimer(client).Start(DateTimeOffset.UtcNow);
+        UpdateCountdownTickState();
+        UpdateFloatingPreviewHotkeys();
+    }
+
+    private void StopPreviewTimer(GameWindow client)
+    {
+        GetCountdownTimer(client).Stop();
+        UpdateCountdownTickState();
+        UpdateFloatingPreviewHotkeys();
+    }
+
+    private void SavePreviewTimerMinutes(GameWindow client, PreviewCountdownTimer timer)
+    {
+        if (client.AccountId is Guid id) _configuration.PreviewTimerMinutes[$"account:{id:N}"] = timer.Minutes;
+    }
+
+    private void UpdateCountdownTickState()
+    {
+        if (_countdownTimers.Values.Any(timer => timer.IsRunning || timer.IsAlerting))
+        {
+            if (!_countdownTick.IsEnabled) _countdownTick.Start();
+        }
+        else _countdownTick.Stop();
+    }
+
+    private void TickPreviewTimers()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var activeHandle = _lastFocusedGameWindow;
+        foreach (var client in _windows)
+        {
+            var timer = GetCountdownTimer(client);
+            timer.Advance(now);
+            if (timer.IsAlerting && client.Handle == activeHandle) timer.Dismiss();
+        }
+        _timerFlashPhase = !_timerFlashPhase;
+        UpdateFloatingPreviewHotkeys();
+        UpdateCountdownTickState();
     }
 
     private void PreviewWorkspaceMoved(FloatingPreviewWorkspace workspace)

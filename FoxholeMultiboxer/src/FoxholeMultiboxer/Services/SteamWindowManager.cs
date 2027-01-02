@@ -120,6 +120,113 @@ if (PostMessage(target.Handle, 0x0010, 0, 0)) changed++;
         return false;
     }
 
+    public static IReadOnlyList<GameAccount> FindAccountsWithConfirmedSteamWebHelperHangDialog(
+        IEnumerable<GameAccount> accounts, string? desktopSteamPath)
+    {
+        var allAccounts = accounts.ToArray();
+        var unique = BuildUniqueSidMap(allAccounts);
+        if (unique.Count == 0) return [];
+        var confirmed = new HashSet<Guid>();
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd)) return true;
+            var length = GetWindowTextLength(hwnd);
+            if (length == 0) return true;
+            var title = new StringBuilder(Math.Clamp(length + 1, 2, 2048));
+            _ = GetWindowText(hwnd, title, title.Capacity);
+            if (!title.ToString().Contains("Steamwebhelper is not responding", StringComparison.OrdinalIgnoreCase)) return true;
+
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid == 0) return true;
+            try
+            {
+                using var process = Process.GetProcessById(checked((int)pid));
+                var processName = process.ProcessName;
+                if (!processName.Equals("steam", StringComparison.OrdinalIgnoreCase) &&
+                    !processName.Equals("steamwebhelper", StringComparison.OrdinalIgnoreCase)) return true;
+                var sid = WindowDiscovery.GetProcessOwnerSid(pid);
+                if (sid is null || !unique.TryGetValue(sid, out var account)) return true;
+                var imagePath = NativeWindowsUserLauncher.GetProcessImagePath(process.Id);
+                if (!IsExpectedSteamProcessPath(account, processName, imagePath, desktopSteamPath)) return true;
+                confirmed.Add(account.Id);
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+            catch (SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            return true;
+        }, 0);
+
+        return allAccounts.Where(account => confirmed.Contains(account.Id)).ToArray();
+    }
+
+    public static bool IsAccountFoxholeRunningOrUnverifiable(GameAccount account, out string reason)
+    {
+        string? accountSid;
+        try { accountSid = WindowDiscovery.GetAccountSid(account); }
+        catch (Exception ex) when (ex is IdentityNotMappedException or ArgumentException or SecurityException)
+        {
+            reason = "the Windows account identity could not be verified";
+            return true;
+        }
+        if (string.IsNullOrWhiteSpace(accountSid))
+        {
+            reason = "the Windows account identity could not be verified";
+            return true;
+        }
+
+        foreach (var process in Process.GetProcessesByName("War-Win64-Shipping"))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.HasExited) continue;
+                    var ownerSid = WindowDiscovery.GetProcessOwnerSid(checked((uint)process.Id));
+                    if (ownerSid is null)
+                    {
+                        reason = "a running Foxhole process has an unreadable owner, so Steam was left open";
+                        return true;
+                    }
+                    if (string.Equals(ownerSid, accountSid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        reason = "Foxhole is still running";
+                        return true;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or SecurityException)
+                {
+                    reason = "a Foxhole process could not be checked safely, so Steam was left open";
+                    return true;
+                }
+            }
+        }
+        reason = "";
+        return false;
+    }
+
+    private static bool IsExpectedSteamProcessPath(GameAccount account, string processName, string? imagePath, string? desktopSteamPath)
+    {
+        if (string.IsNullOrWhiteSpace(imagePath)) return false;
+        try
+        {
+            var expectedSteam = account.Backend == LaunchBackend.NativeWindowsUser
+                ? Path.Combine(NativeSteamInstanceService.InstanceDirectory(account.Id), "steam.exe")
+                : desktopSteamPath;
+            if (string.IsNullOrWhiteSpace(expectedSteam)) return false;
+            expectedSteam = Path.GetFullPath(expectedSteam);
+            var expected = processName.Equals("steam", StringComparison.OrdinalIgnoreCase)
+                ? expectedSteam
+                : Path.Combine(Path.GetDirectoryName(expectedSteam)!, "bin", "cef", "cef.win64", "steamwebhelper.exe");
+            return string.Equals(Path.GetFullPath(imagePath), Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     private static IReadOnlyList<SteamWindowTarget> FindSteamUiTargets(IReadOnlyList<GameAccount> allAccounts)
     {
         var unique = BuildUniqueSidMap(allAccounts);

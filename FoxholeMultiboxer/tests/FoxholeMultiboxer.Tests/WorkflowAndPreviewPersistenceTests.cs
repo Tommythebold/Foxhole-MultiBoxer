@@ -33,6 +33,7 @@ public sealed class WorkflowAndPreviewPersistenceTests
                 WorkflowFavorites = [workflow.Id, null, null, null, null, null, null, null],
                 KeepOnlineRecovery = new KeepOnlineRecovery { WorkflowId = workflow.Id, AccountIds = workflow.AccountIds.ToList(), MaxOnline = 2 },
                 PreviewLayouts = [preset],
+                PreviewTimerMinutes = new Dictionary<string, int> { [$"account:{account.Id:N}"] = 12 },
                 Overlays = new OverlayOptions { ShowGameIdentity = true, ShowStatus = true, FlashOnFocus = true, FontSize = 22, VerticalPosition = "Bottom" }
             };
 
@@ -54,6 +55,7 @@ public sealed class WorkflowAndPreviewPersistenceTests
             Assert.Equal(0.5, loaded.PreviewLayouts[0].Slots[0].Height, 3);
             Assert.False(loaded.PreviewLayouts[0].Slots[0].Enabled);
             Assert.Equal(196, loaded.PreviewLayouts[0].Opacity);
+            Assert.Equal(12, loaded.PreviewTimerMinutes[$"account:{account.Id:N}"]);
             Assert.Single(loaded.WorkflowPresets);
             Assert.True(loaded.WorkflowPresets[0].KeepOnline);
             Assert.True(loaded.WorkflowPresets[0].CloseFoxhole);

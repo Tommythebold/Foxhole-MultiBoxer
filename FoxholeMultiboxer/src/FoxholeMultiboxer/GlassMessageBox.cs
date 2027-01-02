@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using FoxholeMultiboxer.Services;
 
 namespace FoxholeMultiboxer;
 internal static class MessageBox
@@ -37,7 +38,7 @@ internal static class MessageBox
 
         var shell = new Border
         {
-            Background = Brush("PopupBrush", new SolidColorBrush(Color.FromArgb(248, 25, 27, 31))),
+            Background = Brushes.Transparent,
             BorderBrush = Brush("BorderBrush", Brushes.Gray),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
@@ -128,7 +129,14 @@ internal static class MessageBox
         }
         Grid.SetRow(footer, 2);
         layout.Children.Add(footer);
-        shell.Child = layout;
+        var atmosphere = new Grid { IsHitTestVisible = false };
+        atmosphere.Background = UiBackgrounds.CreateBrush();
+        atmosphere.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(238, 10, 23, 42)) });
+        Grid.SetRowSpan(atmosphere, 3);
+        var glass = new Grid();
+        glass.Children.Add(atmosphere);
+        glass.Children.Add(layout);
+        shell.Child = glass;
         dialog.Content = shell;
         dialog.ShowDialog();
         return result;

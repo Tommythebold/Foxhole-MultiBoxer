@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
+using System.Windows.Threading;
 using FoxholeMultiboxer.Models;
 using FoxholeMultiboxer.Services;
 
@@ -18,6 +20,8 @@ internal sealed class HotkeysEditorPage : UserControl
     private readonly TextBox _trainInterval = new() { MaxLength = 5 };
     private readonly TextBox _trainHold = new() { MaxLength = 5 };
     private readonly TextBlock _captureStatus = new() { Foreground = new SolidColorBrush(Color.FromRgb(195, 199, 206)), Margin = new Thickness(0, 8, 0, 0) };
+    private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    private CheckBox? _gameEnabledToggle;
     private TextBox? _captureField;
     private string _captureLabel = "";
     private static readonly (string Action, string Label)[] Actions =
@@ -48,19 +52,24 @@ internal sealed class HotkeysEditorPage : UserControl
         int clickX, int clickY, int clickIntervalMs, int trainSlowIntervalMs, int trainSlowHoldMs)
     {
         _captureManager = captureManager;
+        Bindings = new Dictionary<string, string>(bindings, StringComparer.OrdinalIgnoreCase);
+        OutputKeys = new Dictionary<string, string>(outputKeys, StringComparer.OrdinalIgnoreCase);
+        AccountSwapHotkeys = new Dictionary<Guid, string>(accountSwapHotkeys);
+        GameHotkeysEnabled = gameHotkeysEnabled;
 
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var gameEnabled = new CheckBox { Content = "Enable game input hotkeys", IsChecked = gameHotkeysEnabled, Margin = new Thickness(0, 0, 0, 12) };
+        _gameEnabledToggle = gameEnabled;
         var form = new Grid { Margin = new Thickness(0, 4, 0, 0), HorizontalAlignment = HorizontalAlignment.Stretch };
-        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star), MinWidth = 180 });
-        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star), MinWidth = 120 });
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star), MinWidth = 240, MaxWidth = 420 });
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(165) });
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star), MinWidth = 140 });
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var header = AddRow(form);
         AddHeader(form, "ACTION", header, 0); AddHeader(form, "HOTKEY", header, 1); AddHeader(form, "", header, 2);
@@ -76,14 +85,15 @@ internal sealed class HotkeysEditorPage : UserControl
             var field = AddValueField(form, row, 1, bindings.TryGetValue(action, out var value)
                 ? FormatBinding(value) : "");
             _fields[action] = field;
+            MakeCaptureFieldClickable(field, labelText, outputOnly: false);
             AddButton(form, row, 2, "Listen", () => BeginCapture(field, labelText));
-            AddButton(form, row, 3, "Reset", () => field.Text = "");
-            AddButton(form, row, 4, "Unbind", () => field.Text = "");
+            AddButton(form, row, 3, "Clear", () => field.Text = "");
             if (OutputActions.Contains(action))
             {
                 var output = AddValueField(form, row, 5, outputKeys.TryGetValue(action, out var outputKey) ? outputKey : DefaultOutput(action));
                 output.MaxLength = 32;
                 _outputFields[action] = output;
+                MakeCaptureFieldClickable(output, $"{labelText} output", outputOnly: true);
                 AddButton(form, row, 6, "Capture", () => BeginCapture(output, $"{labelText} output"));
             }
         }
@@ -97,9 +107,9 @@ internal sealed class HotkeysEditorPage : UserControl
             AddLabel(form, $"Focus {account.Label}", row);
             var field = AddValueField(form, row, 1, accountSwapHotkeys.TryGetValue(account.Id, out var binding) ? FormatBinding(binding) : "");
             _accountFields[account.Id] = field;
+            MakeCaptureFieldClickable(field, $"Focus {account.Label}", outputOnly: false);
             AddButton(form, row, 2, "Listen", () => BeginCapture(field, $"Focus {account.Label}"));
-            AddButton(form, row, 3, "Reset", () => field.Text = "");
-            AddButton(form, row, 4, "Unbind", () => field.Text = "");
+            AddButton(form, row, 3, "Clear", () => field.Text = "");
             var target = new TextBlock { Text = account.Label, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Color.FromRgb(174, 179, 188)), Margin = new Thickness(5, 4, 0, 4) };
             Grid.SetRow(target, row); Grid.SetColumn(target, 5); Grid.SetColumnSpan(target, 2); form.Children.Add(target);
         }
@@ -112,7 +122,7 @@ internal sealed class HotkeysEditorPage : UserControl
         AddNumericRow(form, "Train-slow hold (ms)", _trainHold);
         var note = new TextBlock
         {
-            Text = "Click Listen, then press a key or Ctrl/Shift/Alt/Win combination. While Auto-click or Train-slow is running, Shift+wheel adjusts its interval; Alt/Ctrl+wheel adjusts Train-slow hold time. Output keys are sent to the focused Foxhole client.",
+            Text = "Click any hotkey field or Listen, then press a key or Ctrl/Shift/Alt/Win combination. Press Esc to cancel. Changes save automatically. While Auto-click or Train-slow is running, Shift+wheel adjusts its interval; Alt/Ctrl+wheel adjusts Train-slow hold time. Output keys are sent to the focused Foxhole client.",
             TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(174, 179, 188)), Margin = new Thickness(0, 12, 0, 0)
         };
         var noteRow = AddRow(form); Grid.SetRow(note, noteRow); Grid.SetColumn(note, 0); Grid.SetColumnSpan(note, 7); form.Children.Add(note);
@@ -120,24 +130,55 @@ internal sealed class HotkeysEditorPage : UserControl
         DockPanel.SetDock(gameEnabled, Dock.Top);
         editorContent.Children.Add(gameEnabled);
         var scroll = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        void FitFormToViewport() => form.Width = Math.Max(0, scroll.ViewportWidth);
+        void FitFormToViewport()
+        {
+            form.Width = Math.Min(Math.Max(0, scroll.ViewportWidth), 1000);
+            form.HorizontalAlignment = HorizontalAlignment.Center;
+        }
         scroll.SizeChanged += (_, _) => FitFormToViewport();
         scroll.ScrollChanged += (_, _) => FitFormToViewport();
         scroll.Loaded += (_, _) => FitFormToViewport();
         editorContent.Children.Add(scroll);
         Grid.SetRow(editorContent, 0); root.Children.Add(editorContent);
         var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
-        _captureStatus.Text = "Select a binding to change it. Use Reset to restore the default.";
+        _captureStatus.Text = "Changes save automatically. Click a hotkey field to listen; press Esc to cancel.";
         DockPanel.SetDock(_captureStatus, Dock.Left); footer.Children.Add(_captureStatus);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var save = new Button { Content = "Save and register", IsDefault = true, Style = (Style?)Application.Current.TryFindResource("AccentButtonStyle") };
-        save.Click += (_, _) => Save(gameEnabled.IsChecked == true); buttons.Children.Add(save);
-        DockPanel.SetDock(buttons, Dock.Right); footer.Children.Add(buttons); Grid.SetRow(footer, 1); root.Children.Add(footer);
+        Grid.SetRow(footer, 1); root.Children.Add(footer);
+        foreach (var field in _fields.Values.Concat(_outputFields.Values).Concat(_accountFields.Values)
+                     .Concat([_clickX, _clickY, _clickInterval, _trainInterval, _trainHold]))
+            field.TextChanged += (_, _) => ScheduleAutoSave();
+        gameEnabled.Checked += (_, _) => ScheduleAutoSave();
+        gameEnabled.Unchecked += (_, _) => ScheduleAutoSave();
+        _autoSaveTimer.Tick += (_, _) =>
+        {
+            _autoSaveTimer.Stop();
+            Save(_gameEnabledToggle?.IsChecked == true, showWarnings: false);
+        };
         Content = root;
+    }
+
+    private void MakeCaptureFieldClickable(TextBox field, string label, bool outputOnly)
+    {
+        field.Cursor = Cursors.Hand;
+        field.ToolTip = outputOnly ? "Click to listen for an output key" : "Click to listen for a hotkey";
+        field.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            BeginCapture(field, label);
+        };
+    }
+
+    private void ScheduleAutoSave()
+    {
+        if (_captureField is not null) return;
+        _captureStatus.Text = "Unsaved changes…";
+        _autoSaveTimer.Stop();
+        _autoSaveTimer.Start();
     }
 
     private void BeginCapture(TextBox field, string label)
     {
+        _autoSaveTimer.Stop();
         _captureField = field; _captureLabel = label;
         var outputOnly = _outputFields.Values.Contains(field);
         _captureStatus.Text = outputOnly ? $"Press an output key for {label}; Esc cancels this capture." : $"Press a key for {label}; Esc cancels this capture.";
@@ -154,6 +195,19 @@ internal sealed class HotkeysEditorPage : UserControl
                     _captureStatus.Text = $"Captured {binding} for {_captureLabel}.";
                 }
                 _captureField = null;
+                if (binding is null)
+                {
+                    _autoSaveTimer.Stop();
+                    if (!Save(_gameEnabledToggle?.IsChecked == true, showWarnings: false))
+                        Saved?.Invoke(this, EventArgs.Empty);
+                    _captureStatus.Text = $"Capture cancelled for {_captureLabel}.";
+                }
+                else
+                {
+                    _autoSaveTimer.Stop();
+                    if (!Save(_gameEnabledToggle?.IsChecked == true, showWarnings: false))
+                        Saved?.Invoke(this, EventArgs.Empty);
+                }
             }, outputOnly);
         }
         catch (Exception ex)
@@ -163,30 +217,39 @@ internal sealed class HotkeysEditorPage : UserControl
         }
     }
 
-    private void Save(bool gameHotkeysEnabled)
+    private bool Save(bool gameHotkeysEnabled, bool showWarnings)
     {
         var values = _fields.ToDictionary(x => x.Key, x => CanonicalOrEmpty(x.Value.Text), StringComparer.OrdinalIgnoreCase);
         var accountValues = _accountFields.ToDictionary(x => x.Key, x => CanonicalOrEmpty(x.Value.Text));
         var active = values.Where(x => x.Value.Length > 0).Select(x => (x.Key, x.Value))
             .Concat(accountValues.Where(x => x.Value.Length > 0).Select(x => ($"Account {x.Key}", x.Value))).ToArray();
         var duplicate = active.GroupBy(x => x.Value, StringComparer.OrdinalIgnoreCase).FirstOrDefault(group => group.Count() > 1);
-        if (duplicate is not null) { ShowWarning($"{duplicate.Key} is assigned more than once. Give each action a different binding."); return; }
+        if (duplicate is not null) return ValidationFailed($"{duplicate.Key} is assigned more than once. Give each action a different binding.", showWarnings);
 
         var outputValues = _outputFields.ToDictionary(x => x.Key, x => x.Value.Text.Trim(), StringComparer.OrdinalIgnoreCase);
         foreach (var (action, key) in outputValues)
-            if (!GlobalHotkeyManager.IsSupportedOutputKey(key)) { ShowWarning($"'{key}' is not a supported game output key for {action}."); return; }
+            if (!GlobalHotkeyManager.IsSupportedOutputKey(key)) return ValidationFailed($"'{key}' is not a supported game output key for {action}.", showWarnings);
         if (!int.TryParse(_clickX.Text, out var clickX) || !int.TryParse(_clickY.Text, out var clickY) || clickX is < 0 or > 32767 || clickY is < 0 or > 32767)
-        { ShowWarning("Click X and Y must be whole numbers from 0 to 32767."); return; }
+            return ValidationFailed("Click X and Y must be whole numbers from 0 to 32767.", showWarnings);
         if (!int.TryParse(_clickInterval.Text, out var clickInterval) || clickInterval is < 10 or > 500 ||
             !int.TryParse(_trainInterval.Text, out var trainInterval) || trainInterval is < 10 or > 5000 ||
             !int.TryParse(_trainHold.Text, out var trainHold) || trainHold is < 10 or > 5000)
-        { ShowWarning("Intervals must be whole numbers: auto-click 10–500 ms; train-slow interval and hold 10–5000 ms."); return; }
+            return ValidationFailed("Intervals must be whole numbers: auto-click 10–500 ms; train-slow interval and hold 10–5000 ms.", showWarnings);
 
         Bindings = values; OutputKeys = outputValues;
         AccountSwapHotkeys = accountValues.Where(x => x.Value.Length > 0).ToDictionary(x => x.Key, x => x.Value);
         GameHotkeysEnabled = gameHotkeysEnabled;
         ClickX = clickX; ClickY = clickY; ClickIntervalMs = clickInterval; TrainSlowIntervalMs = trainInterval; TrainSlowHoldMs = trainHold;
         Saved?.Invoke(this, EventArgs.Empty);
+        _captureStatus.Text = "Saved automatically.";
+        return true;
+    }
+
+    private bool ValidationFailed(string message, bool showWarning)
+    {
+        _captureStatus.Text = $"Not saved: {message}";
+        if (showWarning) ShowWarning(message);
+        return false;
     }
 
     private void ShowWarning(string message) => MessageBox.Show(Window.GetWindow(this), message,

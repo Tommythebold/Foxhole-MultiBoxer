@@ -22,12 +22,19 @@ Steam WebHelpers, and Foxhole. With the RTSS server stopped, a fresh launch
 settled after its initial WebHelper restarts and both account 7 and account 8
 had live `War-Win64-Shipping.exe` processes at the same time. Account 7's game
 remained alive during account 8's launch. This is strong evidence that RTSS is
-the trigger in this setup. Foxhole Multiboxer 2.0 now has a Settings action that uses its existing
-elevated helper to write per-app RTSS profiles disabling hooking for
-`steam.exe` and `steamwebhelper.exe`. It backs up existing profiles and leaves
-the Foxhole profile unchanged. The action has been applied on this machine.
-Existing Steam/game processes were left running; the exclusions take effect
-after those Steam clients next restart.
+the trigger in this setup.
+
+Native Steam launch requires RTSS per-app profiles to disable hooking for
+`steam.exe` and `steamwebhelper.exe`. When RTSS is detected and the user has
+not completed the fix, startup offers to run it. Choosing not now leaves
+native Steam launches blocked until the Settings **Run RTSS fix now** button
+succeeds. The fix verifies and, if needed, repairs exclusions through the
+elevated helper. Native launches also check the actual profiles. If approval
+is canceled or a change cannot be verified, a native Steam launch is blocked.
+Existing profile files are backed up before changes, and Foxhole's RTSS
+profile is left unchanged. Existing Steam clients need to be restarted after
+the profile update to load the exclusions. RTSS is skipped when it is not
+installed.
 
 For a Foxhole launch, Foxhole Multiboxer 2.0 follows BitCraft Preview's restart sequence. It runs
 `taskkill.exe` as the target Windows account with `/F /T`, filtering for that
@@ -87,9 +94,9 @@ Prior tests found over 6,000 `Out of thread local storage!` entries in an
 isolated client's WebHelper log. The current live retest also found RTSS hooks
 in Steam, WebHelper, and Foxhole while the WebHelper restart loop recurred.
 Stopping the RTSS server allowed a fresh second-account Steam and Foxhole
-launch while the first Foxhole remained running. Foxhole Multiboxer 2.0 has now installed per-app
-exclusions for Steam and Steam WebHelper; their effect on a fresh launch with
-RTSS running still needs live validation.
+launch while the first Foxhole remained running. Automatic exclusion repair
+and per-account restart enforcement now run on native Steam launches; fresh
+live validation with RTSS running remains necessary.
 
 The previous launcher used TLS log counts and the machine-wide Steam
 `SteamPID` as launch gates. The TLS check was a symptom-based heuristic, and

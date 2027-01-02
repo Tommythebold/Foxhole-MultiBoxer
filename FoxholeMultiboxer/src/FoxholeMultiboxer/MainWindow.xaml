@@ -3,28 +3,54 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         Title="Foxhole Multiboxer 2.0" Height="860" Width="1440" MinHeight="600" MinWidth="1080"
+        Icon="/FoxholeMultiboxer;component/FoxholeMultiBoxerIcon.ico"
         WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize"
         WindowBackdropType="None" ExtendsContentIntoTitleBar="True"
         Background="Transparent">
+    <ui:FluentWindow.Resources>
+        <Style x:Key="SlimSwitchStyle" TargetType="ToggleButton">
+            <Setter Property="Width" Value="38" />
+            <Setter Property="Height" Value="21" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Grid Width="38" Height="21">
+                            <Border x:Name="Track" Background="#FF35404D" BorderBrush="#FF576474" BorderThickness="1" CornerRadius="11" />
+                            <Ellipse x:Name="Thumb" Width="13" Height="13" Fill="#FFE3E9F0" HorizontalAlignment="Left" Margin="4,0,0,0" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="#FF168B62" />
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#FF43D5A0" />
+                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right" />
+                                <Setter TargetName="Thumb" Property="Margin" Value="0,0,4,0" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Track" Property="Opacity" Value="0.5" />
+                                <Setter TargetName="Thumb" Property="Opacity" Value="0.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </ui:FluentWindow.Resources>
     <Grid Background="Transparent">
         <Grid x:Name="WallpaperSurface" IsHitTestVisible="False" CacheMode="BitmapCache">
-            <Image Source="/FoxholeMultiboxer;component/Assets/FoxholeWallpaper.png" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality">
+            <Image x:Name="MainWallpaperImage" Source="/FoxholeMultiboxer;component/Assets/FoxholeWallpaper.png" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality">
                 <Image.Effect><BlurEffect Radius="18" RenderingBias="Performance" /></Image.Effect>
             </Image>
             <Border Background="#A60A172A" />
         </Grid>
         <Grid x:Name="ModernShell" Visibility="Visible">
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
             <Border Grid.Row="0" Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="24,9" PreviewMouseLeftButtonDown="TitleBarDrag_MouseLeftButtonDown">
                 <Grid>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
-                        <Border Width="36" Height="36" CornerRadius="11" Background="{DynamicResource AccentSurfaceBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" Margin="0,0,12,0" ClipToBounds="True">
-                            <Image Width="42" Height="42" HorizontalAlignment="Center" VerticalAlignment="Center" Source="/FoxholeMultiboxer;component/FoxholeMultiBoxerIcon.ico" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality">
-                                <Image.Clip><RectangleGeometry Rect="4,4,34,34" RadiusX="10" RadiusY="10" /></Image.Clip>
-                            </Image>
-                        </Border>
-                        <StackPanel VerticalAlignment="Center"><TextBlock Text="MULTIBOXER" FontSize="14" FontWeight="Bold"/><TextBlock Text="FOXHOLE CONTROL" FontSize="9" Foreground="{DynamicResource MutedBrush}" Margin="0,3,0,0"/></StackPanel>
+                        <Image Width="36" Height="36" Margin="0,0,12,0" HorizontalAlignment="Center" VerticalAlignment="Center" Source="/FoxholeMultiboxer;component/Assets/multiboxericon.png" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                        <TextBlock Text="FOXHOLE MULTIBOXER" Width="92" TextWrapping="Wrap" FontSize="10" FontWeight="Bold" LineHeight="12" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="ModernAccountsNav" Style="{StaticResource PrimaryButtonStyle}" Padding="11,8" Click="ModernAccountsNav_Click">
@@ -37,10 +63,17 @@
                             <StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Window20" Width="16" Height="16" Margin="0,0,7,0"/><TextBlock Text="Previews" VerticalAlignment="Center"/></StackPanel>
                         </Button>
                         <Button x:Name="ModernHotkeysNav" Content="Hotkeys" Padding="11,8" Click="HotkeysNav_Click" ToolTip="Edit global and account hotkeys" />
-                        <Button x:Name="ModernSettingsNav" Padding="11,8" Click="ModernSettingsNav_Click" Margin="8,0,0,0" ToolTip="Launch, hotkeys, theme and storage">
+                        <Button x:Name="ModernSettingsNav" Padding="11,8" Click="ModernSettingsNav_Click" Margin="8,0,0,0" ToolTip="Launch, hotkeys and app settings">
                             <StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Settings20" Width="16" Height="16" Margin="0,0,7,0"/><TextBlock Text="Settings" VerticalAlignment="Center"/></StackPanel>
                         </Button>
                     </StackPanel>
+                    <Button x:Name="UpdateAvailableButton" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed" Padding="12,7" Margin="0,0,12,0" Background="#1D3D2E" BorderBrush="#4D9D70" Foreground="#FFC8F3D7" Click="UpdateAvailable_Click" ToolTip="Open this Foxhole Multiboxer release on GitHub">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="7" Height="7" Fill="#FF72D79C" Margin="0,0,8,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="UpdateAvailableText" Text="UPDATE AVAILABLE" FontSize="10" FontWeight="Bold" VerticalAlignment="Center" />
+                            <TextBlock Text="  ↗" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                         <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,7" Margin="0,0,10,0"><StackPanel Orientation="Horizontal"><Ellipse Width="7" Height="7" Fill="{DynamicResource SuccessBrush}" Margin="0,0,8,0"/><TextBlock x:Name="TopLiveSummary" Text="0 clients online" FontSize="11" Foreground="{DynamicResource MutedBrush}"/></StackPanel></Border>
                         <Button Click="RefreshWindows_Click" ToolTip="Refresh Steam and Foxhole process status" Width="34" Padding="0" Margin="0,0,5,0"><ui:SymbolIcon Symbol="ArrowClockwise20" Width="16" Height="16"/></Button>
@@ -60,24 +93,54 @@
                     </StackPanel>
                     <UniformGrid x:Name="WorkflowSlots" Grid.Column="1" Rows="1" Margin="16,0,18,0"/>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="StopWorkflowTopButton" IsEnabled="False" Click="CancelWorkflow_Click" ToolTip="Stop the active workflow" Margin="0,0,10,0" Padding="8,5">
+                            <StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Dismiss20" Width="13" Height="13" Margin="0,0,5,0"/><TextBlock Text="Stop workflow" VerticalAlignment="Center"/></StackPanel>
+                        </Button>
                         <TextBlock x:Name="TopAccountCount" Text="0 ACCOUNTS" Foreground="{DynamicResource MutedBrush}" FontSize="10" VerticalAlignment="Center" Margin="0,0,10,0" />
-                        <Button x:Name="ButtonOnlyButton" Width="34" Padding="0" ToolTip="Collapse to one launcher button" Click="ButtonOnly_Click"><ui:SymbolIcon Symbol="Subtract20" Width="16" Height="16"/></Button>
                     </StackPanel>
                 </Grid>
             </Border>
-            <Grid x:Name="AccountsPage" Grid.Row="2" Margin="20,18,20,18">
+            <Border Grid.Row="2" Background="{DynamicResource PanelAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="24,4">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="TOGGLES" Foreground="{DynamicResource MutedBrush}" FontSize="9" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,18,0" />
+                    <ToggleButton x:Name="ShowPreviewsTopToggle" Style="{StaticResource SlimSwitchStyle}" IsChecked="True" Click="ShowPreviewsTop_Click" ToolTip="Show or hide floating game previews" />
+                    <TextBlock Text="Previews" FontSize="11" VerticalAlignment="Center" Margin="7,0,22,0" />
+                    <ToggleButton x:Name="ShowPreviewTimersTopToggle" Style="{StaticResource SlimSwitchStyle}" IsChecked="True" Click="ShowPreviewTimersTop_Click" ToolTip="Show or hide timer controls on floating previews" />
+                    <TextBlock Text="Timers on previews" FontSize="11" VerticalAlignment="Center" Margin="7,0,0,0" />
+                    <ToggleButton x:Name="GameHotkeysTopToggle" Style="{StaticResource SlimSwitchStyle}" IsChecked="True" Click="GameHotkeysTop_Click" ToolTip="Enable or disable global game input hotkeys" Margin="24,0,0,0" />
+                    <TextBlock Text="Game hotkeys" FontSize="11" VerticalAlignment="Center" Margin="7,0,0,0" />
+                </StackPanel>
+            </Border>
+            <Grid x:Name="AccountsPage" Grid.Row="3" Margin="20,18,20,18">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <Grid Grid.Row="0" Margin="2,0,2,16">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel><TextBlock Text="Accounts" Style="{StaticResource PageTitleStyle}"/><TextBlock Text="Desktop Steam and Foxhole plus managed native accounts · Drag native accounts to reorder" Foreground="{DynamicResource MutedBrush}" FontSize="13" Margin="0,5,0,0"/></StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
-                        <ToggleButton x:Name="StartSteamMinimizedToggle" Content="Start in tray" Style="{StaticResource NavigationButtonStyle}" Click="StartSteamMinimized_Click" ToolTip="Start Steam clients minimized to the system tray for all accounts." />
+                        <Border x:Name="SteamRecoveryAlertCard" Visibility="Collapsed" Background="#FF4A2E20" BorderBrush="#FFE58A45" BorderThickness="1" CornerRadius="7" Padding="9,6" Margin="0,0,8,0">
+                            <Border.ToolTip>
+                                <ToolTip><TextBlock x:Name="SteamRecoveryAlertToolTip" Text="Steam's unresponsive WebHelper dialog was detected." TextWrapping="Wrap" MaxWidth="360"/></ToolTip>
+                            </Border.ToolTip>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="Warning20" Width="15" Height="15" Foreground="#FFFFB36B" Margin="0,0,6,0"/>
+                                <TextBlock x:Name="SteamRecoveryAlertText" Text="Steam issue handled" Foreground="#FFFFD8B3" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <ToggleButton x:Name="StartSteamMinimizedToggle" Style="{StaticResource NavigationButtonStyle}" Click="StartSteamMinimized_Click" ToolTip="When enabled, Steam launches for all accounts start minimized to the system tray. When disabled, Steam starts normally." Margin="0,0,8,0" Padding="11,7">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="Subtract20" Width="15" Height="15" Margin="0,0,7,0"/>
+                                <TextBlock Text="Steam startup" VerticalAlignment="Center"/>
+                                <Border x:Name="StartSteamMinimizedStateBadge" Background="#FF394553" CornerRadius="5" Padding="7,3" Margin="9,0,0,0">
+                                    <TextBlock x:Name="StartSteamMinimizedStateText" Text="NORMAL" FontSize="9" FontWeight="Bold" Foreground="#FFE5EAF0" VerticalAlignment="Center"/>
+                                </Border>
+                            </StackPanel>
+                        </ToggleButton>
                         <Button Click="CreateManagedWindowsAccount_Click" ToolTip="Create a managed by Foxhole Multiboxer local Windows user"><StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="PersonAdd20" Width="15" Height="15" Margin="0,0,7,0"/><TextBlock Text="Create native user" VerticalAlignment="Center"/></StackPanel></Button>
                         <Button Click="CopyFoxholeSettings_Click" ToolTip="Copy Foxhole settings to selected accounts"><StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Copy20" Width="15" Height="15" Margin="0,0,7,0"/><TextBlock Text="Copy Foxhole settings" VerticalAlignment="Center"/></StackPanel></Button>
                     </StackPanel>
                 </Grid>
                 <Border Grid.Row="1" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12,12,0,0" Padding="16,11">
-                    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/><ColumnDefinition Width="110"/><ColumnDefinition Width="245"/><ColumnDefinition Width="110"/><ColumnDefinition Width="178"/><ColumnDefinition Width="200"/></Grid.ColumnDefinitions>
+                    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/><ColumnDefinition Width="110"/><ColumnDefinition Width="265"/><ColumnDefinition Width="110"/><ColumnDefinition Width="178"/><ColumnDefinition Width="236"/></Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="SCOPE" Style="{StaticResource EyebrowStyle}" VerticalAlignment="Center"/><TextBlock Grid.Column="1" Text="ACCOUNT" Style="{StaticResource EyebrowStyle}" VerticalAlignment="Center"/><TextBlock Grid.Column="2" Text="LAST FOXHOLE" Style="{StaticResource EyebrowStyle}" VerticalAlignment="Center" HorizontalAlignment="Center"/><TextBlock Grid.Column="3" Text="STEAM STATUS" Style="{StaticResource EyebrowStyle}" VerticalAlignment="Center" HorizontalAlignment="Center"/><TextBlock Grid.Column="4" Text="STEAM" Style="{StaticResource EyebrowStyle}" VerticalAlignment="Center" HorizontalAlignment="Center"/><TextBlock Grid.Column="5" Text="FOXHOLE STATUS" Style="{StaticResource EyebrowStyle}" VerticalAlignment="Center" HorizontalAlignment="Center"/><TextBlock Grid.Column="6" Text="FOXHOLE" Style="{StaticResource EyebrowStyle}" VerticalAlignment="Center" HorizontalAlignment="Center"/><TextBlock Grid.Column="7" Text="ACTIONS" Style="{StaticResource EyebrowStyle}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
                     </Grid>
                 </Border>
@@ -85,19 +148,21 @@
                     <Grid>
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                         <Border Grid.Row="0" Background="{DynamicResource PanelAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="14,7">
-                            <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/><ColumnDefinition Width="110"/><ColumnDefinition Width="245"/><ColumnDefinition Width="110"/><ColumnDefinition Width="178"/><ColumnDefinition Width="200"/></Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="ALL ACCOUNTS" FontSize="10" FontWeight="Bold"/><TextBlock Text="Bulk Steam controls · main Steam stays protected" Foreground="{DynamicResource MutedBrush}" FontSize="9" Margin="0,2,0,0"/></StackPanel>
+                            <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/><ColumnDefinition Width="110"/><ColumnDefinition Width="265"/><ColumnDefinition Width="110"/><ColumnDefinition Width="178"/><ColumnDefinition Width="236"/></Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="ALL ACCOUNTS" FontSize="10" FontWeight="Bold"/><TextBlock Text="Minimize or exit every Steam client" Foreground="{DynamicResource MutedBrush}" FontSize="9" Margin="0,2,0,0"/></StackPanel>
                                 <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Button x:Name="MinimizeAllSteamButton" Content="Send Steam to tray" Padding="8,5" Click="MinimizeAllSteam_Click" ToolTip="Hide visible Steam windows in the system tray for every account" />
-                                    <Button x:Name="CloseAllSteamButton" Content="Close all Steam" Padding="8,5" Click="CloseAllSteam_Click" ToolTip="Request normal close for every account's identified Steam windows. Main Steam is protected." Margin="4,0,0,0" />
+                                    <Button x:Name="LaunchAllSteamButton" Click="LaunchAllSteam_Click" ToolTip="Launch Steam for every account"><StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Play20" Width="14" Height="14" Margin="0,0,6,0"/><TextBlock Text="Steam" VerticalAlignment="Center"/></StackPanel></Button>
+                                    <Button x:Name="MinimizeAllSteamButton" Padding="8,6" Click="MinimizeAllSteam_Click" ToolTip="Hide every account's visible Steam window in the system tray"><StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Subtract20" Width="14" Height="14" Margin="0,0,5,0"/><TextBlock Text="Tray" VerticalAlignment="Center"/></StackPanel></Button>
+                                    <Button x:Name="ExitAllSteamButton" Padding="8,6" Click="ExitAllSteam_Click" ToolTip="Exit every account's identified Steam client, including the main account"><StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Dismiss20" Width="14" Height="14" Margin="0,0,5,0"/><TextBlock Text="Exit" VerticalAlignment="Center"/></StackPanel></Button>
                                 </StackPanel>
+                                <Button x:Name="ExitStuckSteamButton" Grid.Column="7" HorizontalAlignment="Center" Padding="8,6" Click="ExitStuckSteam_Click" ToolTip="Exit only Steam accounts showing the exact 'Steamwebhelper is not responding' dialog. Skips accounts with Foxhole open or an unverifiable game process."><StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Dismiss20" Width="14" Height="14" Margin="0,0,5,0"/><TextBlock Text="Stuck" VerticalAlignment="Center"/></StackPanel></Button>
                             </Grid>
                         </Border>
                         <ScrollViewer x:Name="AccountListScrollViewer" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowDrop="True" PreviewDragOver="AccountListScrollViewer_DragOver">
                             <ItemsControl x:Name="AccountRows">
                                 <ItemsControl.ItemTemplate><DataTemplate>
                                     <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="14,9" AllowDrop="True" Opacity="{Binding RowOpacity}" PreviewMouseMove="AccountRow_PreviewMouseMove" DragOver="AccountRow_DragOver" Drop="AccountRow_Drop">
-                                        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/><ColumnDefinition Width="110"/><ColumnDefinition Width="245"/><ColumnDefinition Width="110"/><ColumnDefinition Width="178"/><ColumnDefinition Width="200"/></Grid.ColumnDefinitions>
+                                        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/><ColumnDefinition Width="110"/><ColumnDefinition Width="265"/><ColumnDefinition Width="110"/><ColumnDefinition Width="178"/><ColumnDefinition Width="236"/></Grid.ColumnDefinitions>
                                             <CheckBox Grid.Column="0" IsChecked="{Binding Account.Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Click="QuickLaunchAccount_Changed" VerticalAlignment="Center" HorizontalAlignment="Left" ToolTip="Include this account in workflows and bulk launch actions"/>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                             <TextBlock Text="⠿" FontFamily="Segoe UI Symbol" FontSize="16" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" Cursor="SizeAll" ToolTip="Drag native accounts to reorder" PreviewMouseLeftButtonDown="AccountRowDragHandle_MouseLeftButtonDown" PreviewMouseLeftButtonUp="AccountRowDragHandle_MouseLeftButtonUp" />
@@ -121,7 +186,8 @@
                                                 <Button Tag="{Binding Account}" Click="AccountCloseFoxhole_Click" ToolTip="Send a normal close request to this account's Foxhole window"><StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Dismiss20" Width="14" Height="14" Margin="0,0,6,0"/><TextBlock Text="Close" VerticalAlignment="Center"/></StackPanel></Button>
                                             </StackPanel>
                                             <StackPanel Grid.Column="7" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                                <Button Tag="{Binding Account}" Padding="10,5" Click="AccountMainSteam_Click" Visibility="{Binding MainActionVisibility}" ToolTip="Mark this managed Steam client as the main Steam account"><StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Star20" Width="14" Height="14" Margin="0,0,5,0"/><TextBlock Text="{Binding MainButtonText}" VerticalAlignment="Center"/></StackPanel></Button>
+                                                <Button Tag="{Binding Account}" Width="32" Height="30" Padding="0" Margin="0,0,4,0" Click="AccountStartSequential_Click" IsEnabled="{Binding Account.Selected}" ToolTip="Start the sequential launch from this account, using the checked accounts and settings at the bottom"><ui:SymbolIcon Symbol="Play20" Width="15" Height="15"/></Button>
+                                                <Button Tag="{Binding Account}" Width="32" Height="30" Padding="0" Click="AccountMainSteam_Click" Visibility="{Binding MainActionVisibility}" ToolTip="{Binding MainTooltipText}"><ui:SymbolIcon Symbol="Star20" Width="16" Height="16"/></Button>
                                                 <Button Tag="{Binding Account}" Width="32" Height="30" Padding="0" Margin="0,0,4,0" Click="AccountOpenSaveGames_Click" ToolTip="Open this account's Foxhole SaveGames folder"><ui:SymbolIcon Symbol="FolderOpen20" Width="16" Height="16"/></Button>
                                                 <Button Tag="{Binding Account}" Padding="10,5" Click="AccountEdit_Click" ToolTip="Edit the account label and Steam launch options"><StackPanel Orientation="Horizontal"><ui:SymbolIcon Symbol="Edit20" Width="14" Height="14" Margin="0,0,5,0"/><TextBlock Text="Edit" VerticalAlignment="Center"/></StackPanel></Button>
                                             </StackPanel>
@@ -158,34 +224,54 @@
                     </StackPanel>
                 </Grid>
             </Grid>
-                    <Border x:Name="WorkflowsPanel" Grid.Row="2" Visibility="Collapsed" Margin="20" Background="{DynamicResource PanelAltBrush}" CornerRadius="5" Padding="18">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
-                            <TextBlock Text="Workflow presets" FontSize="16" FontWeight="SemiBold" />
-                            <TextBlock Text="Save account-scoped sequences for Steam and Foxhole. Favorites run with one click." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,6,0,12" />
-                            <WrapPanel Margin="0,0,0,10">
-                                <ComboBox x:Name="WorkflowPresetCombo" Width="260" DisplayMemberPath="Name" SelectionChanged="WorkflowPreset_SelectionChanged" />
-                                <Button Content="New" Click="NewWorkflow_Click" />
-                                <Button Content="Edit" Click="EditWorkflow_Click" />
-                                <Button Content="Delete" Click="DeleteWorkflow_Click" />
-                                <Button Content="Assign favorite" Click="AssignWorkflowFavorite_Click" />
-                                <Button Content="Clear favorite" Click="ClearWorkflowFavorite_Click" />
-                                <ComboBox x:Name="WorkflowFavoriteSlotCombo" Width="130" ToolTip="Favorite button" SelectedIndex="0">
+                    <Grid x:Name="WorkflowsPanel" Grid.Row="3" Visibility="Collapsed" Margin="20,18">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                        <DockPanel Grid.Row="0" Margin="0,0,0,16">
+                            <Button x:Name="StartWorkflowButton" DockPanel.Dock="Right" Content="Run workflow" Style="{StaticResource AccentButtonStyle}" Click="StartWorkflow_Click" MinWidth="130" />
+                            <StackPanel><TextBlock Text="Workflows" Style="{StaticResource PageTitleStyle}"/><TextBlock Text="Build repeatable Steam and Foxhole launch sequences for an account range." Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,0"/></StackPanel>
+                        </DockPanel>
+                        <Border Grid.Row="1" Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,14" Padding="14">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="220"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <ComboBox x:Name="WorkflowPresetCombo" Grid.Column="0" MinWidth="220" MaxWidth="420" DisplayMemberPath="Name" SelectionChanged="WorkflowPreset_SelectionChanged" ToolTip="Choose a saved workflow" />
+                                <Button Grid.Column="1" Content="New" Click="NewWorkflow_Click" Margin="6,0,0,0"/>
+                                <Button Grid.Column="2" Content="Edit" Click="EditWorkflow_Click" Margin="6,0,0,0"/>
+                                <Button Grid.Column="3" Content="Delete" Click="DeleteWorkflow_Click" Margin="6,0,0,0"/>
+                                <ComboBox x:Name="WorkflowFavoriteSlotCombo" Grid.Column="4" Margin="18,0,0,0" ToolTip="Choose the favorite slot to assign" SelectedIndex="0">
                                     <ComboBoxItem Content="Favorite 1" /><ComboBoxItem Content="Favorite 2" /><ComboBoxItem Content="Favorite 3" /><ComboBoxItem Content="Favorite 4" />
                                     <ComboBoxItem Content="Favorite 5" /><ComboBoxItem Content="Favorite 6" /><ComboBoxItem Content="Favorite 7" /><ComboBoxItem Content="Favorite 8" />
                                 </ComboBox>
-                            </WrapPanel>
-                            <UniformGrid x:Name="WorkflowFavoritesGrid" Columns="4" Margin="0,0,0,12" />
-                            <TextBlock Text="Run the selected workflow" FontSize="14" FontWeight="SemiBold" Margin="0,4,0,8" />
-                            <TextBlock Text="Combined mode starts Steam, waits for an account-owned Steam process, then requests Foxhole; process presence does not confirm sign-in or game readiness. Keep-online rotation runs alone and can be cancelled without closing clients." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12" />
-                            <ProgressBar x:Name="WorkflowProgressBar" Height="8" Minimum="0" Maximum="1" Value="0" Margin="0,0,0,10" />
-                            <TextBlock x:Name="WorkflowStatusText" Text="Ready" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,12" />
-                            <WrapPanel>
-                                <Button x:Name="StartWorkflowButton" Content="Run workflow" Click="StartWorkflow_Click" />
-                                <Button x:Name="CancelWorkflowButton" Content="Cancel workflow" Click="CancelWorkflow_Click" IsEnabled="False" />
-                            </WrapPanel>
-                        </StackPanel></ScrollViewer>
-                    </Border>
-            <Grid x:Name="LayoutsPanel" Grid.Row="2" Visibility="Collapsed" Margin="20,18">
+                                <Button Grid.Column="5" Content="Assign" Click="AssignWorkflowFavorite_Click" Margin="6,0,0,0"/>
+                                <Button Grid.Column="6" Content="Clear" Click="ClearWorkflowFavorite_Click" Margin="6,0,0,0"/>
+                            </Grid>
+                        </Border>
+                        <Grid Grid.Row="2">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="1.15*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Style="{StaticResource SurfaceCardStyle}" Margin="0,0,12,0" Padding="18">
+                                <StackPanel>
+                                    <TextBlock Text="Quick run" Style="{StaticResource SectionTitleStyle}"/>
+                                    <TextBlock Text="Assign up to eight workflows to the favorite buttons in the top bar." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,12"/>
+                                    <UniformGrid x:Name="WorkflowFavoritesGrid" Columns="2"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Style="{StaticResource SurfaceCardStyle}" Padding="18">
+                                <Grid>
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Selected workflow" Style="{StaticResource SectionTitleStyle}"/>
+                                        <TextBlock x:Name="WorkflowSummaryText" Text="Create or select a workflow to see its steps." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Row="1" VerticalAlignment="Center">
+                                        <TextBlock Text="RUN STATUS" Style="{StaticResource EyebrowStyle}" Margin="0,0,0,8"/>
+                                        <ProgressBar x:Name="WorkflowProgressBar" Height="10" Minimum="0" Maximum="1" Value="0" Margin="0,0,0,10"/>
+                                        <TextBlock x:Name="WorkflowStatusText" Text="Ready" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button x:Name="CancelWorkflowButton" Grid.Row="2" Content="Cancel workflow" HorizontalAlignment="Right" Click="CancelWorkflow_Click" IsEnabled="False"/>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Grid>
+            <Grid x:Name="LayoutsPanel" Grid.Row="3" Visibility="Collapsed" Margin="20,18">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <DockPanel Margin="0,0,0,16">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -238,7 +324,7 @@
                 </Grid>
                 <TextBlock Grid.Row="2" Text="{Binding Text, ElementName=StatusText}" Foreground="{DynamicResource MutedBrush}" Margin="0,12,0,0"/>
             </Grid>
-            <Grid x:Name="PreviewsPanel" Grid.Row="2" Visibility="Collapsed" Margin="20,18">
+            <Grid x:Name="PreviewsPanel" Grid.Row="3" Visibility="Collapsed" Margin="20,18">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <DockPanel Margin="0,0,0,16">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -309,49 +395,90 @@
                     </Border>
                 </Grid>
             </Grid>
-            <Grid x:Name="HotkeysPage" Grid.Row="2" Margin="20,18" Visibility="Collapsed">
+            <Grid x:Name="HotkeysPage" Grid.Row="3" Margin="20,18" Visibility="Collapsed">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <StackPanel Margin="0,0,0,14">
                     <TextBlock Text="Hotkeys and input" Style="{StaticResource PageTitleStyle}"/>
-                    <TextBlock Text="Configure game controls, window switching, account focus, and mouse timing. Changes take effect after Save and register." Foreground="{DynamicResource MutedBrush}" FontSize="13" Margin="0,5,0,0"/>
+                    <TextBlock Text="Configure game controls, window switching, account focus, and mouse timing. Changes save and register automatically." Foreground="{DynamicResource MutedBrush}" FontSize="13" Margin="0,5,0,0"/>
                 </StackPanel>
                 <Border Grid.Row="1" Style="{StaticResource SurfaceCardStyle}" Padding="18">
                     <ContentControl x:Name="HotkeysEditorHost"/>
                 </Border>
             </Grid>
-            <Grid x:Name="ModernSettingsPage" Grid.Row="2" Margin="20,18,20,18" Visibility="Collapsed">
-                <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
-                    <TextBlock Text="Settings" Style="{StaticResource PageTitleStyle}" />
-                    <TextBlock Text="Sequential login" FontSize="16" FontWeight="SemiBold" Margin="0,20,0,6" />
-                    <TextBlock Text="Sequential mode starts with the chosen checked account, preloads Steam for the next two, and keeps up to the selected number of Foxhole clients open. It launches another account when a slot opens and stops after the last checked account." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,14" />
-                    <CheckBox x:Name="ModernSequentialClosePassedSteamCheck" Content="Exit Steam for skipped and finished accounts" ToolTip="Exit Steam for checked accounts before the chosen start, then exit each account's Steam after its Foxhole closes. Main Steam is protected." Click="SequentialClosePassedSteam_Click" />
-                    <Border x:Name="SettingsPanel" Margin="0,22,0,0" Background="{DynamicResource PanelAltBrush}" CornerRadius="5" Padding="18">
-                        <StackPanel>
-                            <TextBlock Text="Application data" FontSize="16" FontWeight="SemiBold" />
-                            <TextBlock Text="Configuration and logs are stored locally. Native Windows account passwords are stored securely for your Windows profile and never in the Foxhole Multiboxer configuration." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,6,0,14" />
-                            <TextBlock Text="CONFIG FILE" Foreground="{DynamicResource MutedBrush}" FontSize="10" />
-                            <TextBlock x:Name="ConfigPathText" TextWrapping="Wrap" Margin="0,4,0,12" />
-                            <TextBlock Text="STEAM EXECUTABLE" Foreground="{DynamicResource MutedBrush}" FontSize="10" />
-                            <TextBlock x:Name="SteamPathText" TextWrapping="Wrap" Margin="0,4,0,12" />
-                            <TextBlock Text="FOXHOLE EXECUTABLE" Foreground="{DynamicResource MutedBrush}" FontSize="10" />
-                            <TextBlock x:Name="FoxholePathText" TextWrapping="Wrap" Margin="0,4,0,12" />
-                            <CheckBox x:Name="NativeSteamDisableControllersCheck" Content="Add -nojoy to native Steam/Foxhole launch arguments" ToolTip="May disable controller input. Live testing showed this does not prevent Steam's shared controller IPC errors; use the RTSS exclusion below for that issue." Margin="0,0,0,12" Click="NativeSteamDisableControllers_Click" />
-                            <TextBlock Text="RTSS compatibility" FontSize="15" FontWeight="SemiBold" Margin="0,2,0,5" />
-                            <TextBlock Text="Add RTSS per-app exclusions for Steam and Steam WebHelper. Foxhole's RTSS profile stays unchanged. Windows asks for administrator approval because RTSS profiles are stored under Program Files." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
-                            <Button x:Name="ConfigureRtssExclusionsButton" Content="Exclude Steam from RTSS hooks" Click="ConfigureRtssExclusions_Click" HorizontalAlignment="Left" Margin="0,0,0,14" />
-                            <CheckBox x:Name="NativeSteamDisableGpuCheck" Content="Use software rendering for native Steam web views" Margin="0,0,0,12" Click="NativeSteamDisableGpu_Click" />
-                            <WrapPanel>
-                                <Button Content="Edit game paths" Click="EditPaths_Click" />
-                                <Button Content="Configure input and window hotkeys" Click="EditHotkeys_Click" />
-                                <Button Content="Analyze storage folder" Click="AnalyzeStorage_Click" />
-                                <Button x:Name="AnalyzeStoragePortfolioButton" Content="Analyze shared and managed storage" Click="AnalyzeStoragePortfolio_Click" />
-                                <Button x:Name="CancelStoragePortfolioButton" Content="Cancel storage scan" Click="CancelStoragePortfolio_Click" IsEnabled="False" />
-                                <Button Content="Export sanitized diagnostics" Click="ExportDiagnostics_Click" />
-                                <Button Content="Open configuration folder" Margin="0" Click="OpenConfigFolder_Click" />
-                            </WrapPanel>
-                        </StackPanel>
-                    </Border>
-                </StackPanel></ScrollViewer>
+            <Grid x:Name="ModernSettingsPage" Grid.Row="3" Margin="20,18,20,18" Visibility="Collapsed">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel MaxWidth="1120" HorizontalAlignment="Center">
+                        <TextBlock Text="Settings" Style="{StaticResource PageTitleStyle}" />
+                        <TextBlock Text="Launch behavior, Steam compatibility, and updates." Foreground="{DynamicResource MutedBrush}" FontSize="13" Margin="0,5,0,14" />
+                        <Border Background="{DynamicResource PanelAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="App background" FontSize="16" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="UiBackgroundSummaryText" Text="Choose the background shown across the app and its dialogs." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,16,0" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="Choose background" Click="ChooseBackground_Click" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <Border Background="{DynamicResource PanelAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Sequential login" FontSize="16" FontWeight="SemiBold" />
+                                    <TextBlock Text="Preloads Steam for upcoming accounts and limits how many Foxhole clients stay open." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,18,10" />
+                                    <CheckBox x:Name="ModernSequentialClosePassedSteamCheck" Content="Exit Steam for skipped and finished accounts" ToolTip="Exit Steam for checked accounts before the chosen start, then exit each account's Steam after its Foxhole closes. Main Steam is protected." Click="SequentialClosePassedSteam_Click" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Background="{DynamicResource PanelAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18">
+                                <StackPanel>
+                                    <TextBlock Text="Launch paths" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,12" />
+                                    <TextBlock Text="STEAM" Foreground="{DynamicResource MutedBrush}" FontSize="10" />
+                                    <TextBlock x:Name="SteamPathText" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="0,3,0,10" />
+                                    <TextBlock Text="FOXHOLE" Foreground="{DynamicResource MutedBrush}" FontSize="10" />
+                                    <TextBlock x:Name="FoxholePathText" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="0,3,0,10" />
+                                    <TextBlock Text="CONFIGURATION FILE" Foreground="{DynamicResource MutedBrush}" FontSize="10" />
+                                    <TextBlock x:Name="ConfigPathText" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="0,3,0,14" />
+                                    <WrapPanel>
+                                        <Button Content="Edit game paths" Click="EditPaths_Click" />
+                                        <Button Content="Open config folder" Margin="0" Click="OpenConfigFolder_Click" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Background="{DynamicResource PanelAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18">
+                                <StackPanel>
+                                    <TextBlock Text="Steam compatibility" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,12" />
+                                    <CheckBox x:Name="NativeSteamDisableControllersCheck" Content="Add -nojoy to native launch arguments" ToolTip="May disable controller input. This does not prevent Steam's shared controller IPC errors." Margin="0,0,0,10" Click="NativeSteamDisableControllers_Click" />
+                                    <CheckBox x:Name="NativeSteamDisableGpuCheck" Content="Use software rendering for Steam web views" Margin="0,0,0,14" Click="NativeSteamDisableGpu_Click" />
+                                    <TextBlock Text="RTSS fix" FontSize="13" FontWeight="SemiBold" />
+                                    <TextBlock Text="Prevents RTSS from hooking Steam and Steam WebHelper. Restart open Steam clients after applying." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,4,0,10" />
+                                    <Button x:Name="RunRtssFixButton" Content="Run RTSS fix" Click="RunRtssFix_Click" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Left" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                        <Border Background="{DynamicResource PanelAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Updates" FontSize="16" FontWeight="SemiBold" />
+                                    <TextBlock Text="Checks the latest stable GitHub release at startup and every six hours. If GitHub is unreachable, it retries after 15 minutes." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,16,8" />
+                                    <TextBlock x:Name="UpdateCheckStatusText" Text="Click Check for updates to verify the connection and release version." Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" FontSize="11" />
+                                </StackPanel>
+                                <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                    <Button x:Name="CheckForUpdatesButton" Content="Check for updates" Click="CheckForUpdates_Click" Style="{StaticResource AccentButtonStyle}" />
+                                    <Button x:Name="TestUpdateNotificationButton" Content="Test badge" Click="TestUpdateNotification_Click" ToolTip="Show a sample update badge in the top bar." />
+                                </WrapPanel>
+                            </Grid>
+                        </Border>
+                        <WrapPanel HorizontalAlignment="Right" Margin="0,0,0,10">
+                            <Button Content="Configure hotkeys" Click="EditHotkeys_Click" />
+                            <Button Content="Refresh profile pictures" Click="RefreshSteamAvatars_Click" />
+                            <Button Content="Export diagnostics" Margin="0" Click="ExportDiagnostics_Click" />
+                        </WrapPanel>
+                    </StackPanel>
+                </ScrollViewer>
             </Grid>
         </Grid>
         <Border x:Name="LauncherPuck" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="13" Padding="0" MouseLeftButtonDown="LauncherPuck_MouseLeftButtonDown">

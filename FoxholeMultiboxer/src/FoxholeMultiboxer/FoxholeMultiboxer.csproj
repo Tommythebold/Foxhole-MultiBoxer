@@ -11,12 +11,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <ApplicationIcon>FoxholeMultiBoxerIcon.ico</ApplicationIcon>
+    <ApplicationIcon>..\..\..\Bin\FoxholeMultiBoxerIcon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
-    <Resource Include="Assets\FoxholeWallpaper.png" />
-    <Resource Include="FoxholeMultiBoxerIcon.ico" />
+    <Resource Include="..\..\..\Bin\*.png" Link="Assets\%(Filename)%(Extension)" />
+    <Resource Include="..\..\..\Bin\*.jpg" Link="Assets\%(Filename)%(Extension)" />
+    <Resource Include="..\..\..\Bin\FoxholeMultiBoxerIcon.ico" Link="FoxholeMultiBoxerIcon.ico" />
     <PackageReference Include="WPF-UI" Version="4.3.0" />
     <PackageReference Include="System.Management" Version="10.0.16" />
   </ItemGroup>

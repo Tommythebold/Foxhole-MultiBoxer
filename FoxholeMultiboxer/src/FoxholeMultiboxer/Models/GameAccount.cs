@@ -59,8 +59,14 @@ public sealed class AppConfiguration
     public string SteamPath { get; set; } = @"C:\Program Files (x86)\Steam\steam.exe";
     public bool NativeSteamDisableGpu { get; set; }
     public bool NativeSteamDisableControllers { get; set; } = true;
+    public string NativeRtssSteamExclusionStamp { get; set; } = "";
+    public bool NativeRtssFixCompleted { get; set; }
+    public string LastNotifiedReleaseTag { get; set; } = "";
     public bool SequentialClosePassedSteam { get; set; }
     public bool StartSteamMinimized { get; set; }
+    public string UiBackgroundImage { get; set; } = "FoxholeWallpaper.png";
+    public bool UiBackgroundCycleEnabled { get; set; }
+    public int UiBackgroundCycleMinutes { get; set; } = 10;
     public string FoxholePath { get; set; } = @"C:\Program Files (x86)\Steam\steamapps\common\Foxhole\War\Binaries\Win64\War-Win64-Shipping.exe";
     public int AutoClickIntervalMs { get; set; } = 50;
     public int AutoClickX { get; set; }
@@ -88,6 +94,8 @@ public sealed class AppConfiguration
     public Guid? AutoEnforcedLayoutId { get; set; }
     public PreviewLayoutPreset PreviewSettings { get; set; } = new();
     public List<PreviewLayoutPreset> PreviewLayouts { get; set; } = [];
+    public Dictionary<string, int> PreviewTimerMinutes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool ShowPreviewTimers { get; set; } = true;
     public OverlayOptions Overlays { get; set; } = new();
     public List<WorkflowPreset> WorkflowPresets { get; set; } = [];
     public List<Guid?> WorkflowFavorites { get; set; } = Enumerable.Repeat<Guid?>(null, 8).ToList();
